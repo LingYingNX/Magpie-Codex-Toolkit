@@ -1,0 +1,53 @@
+{
+  "name": "magpie-codex-toolbox",
+  "version": "0.9.0",
+  "description": "Codex 工具箱：注入开关 + 皮肤 / 任务仪表盘两个宿主开关，均由本地服务托管",
+  "type": "module",
+  "main": "./index.mjs",
+  "scripts": {
+    "test": "node --test test/",
+    "check": "node --check index.mjs && node --check lib/toml.mjs && node --check lib/config.mjs && node --check lib/takeover.mjs && node --check lib/chatgpt-compat.mjs && node --check lib/virtual-auth.mjs && node --check lib/compat-daemon.mjs && node --check lib/launch-env.mjs && node --check lib/cert.mjs && node --check lib/tls-bundle.mjs && node --check lib/hosts.mjs && node --check lib/ui-service.mjs && node --check lib/hidden-command.mjs && node --check lib/unlock.js && node --check page/boot.js"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "codex",
+    "config"
+  ],
+  "files": [
+    "index.mjs",
+    "lib/",
+    "page/",
+    "ui/",
+    "compat/",
+    "hosts/",
+    "README.md"
+  ],
+  "magpie": {
+    "name": "codex工具箱",
+    "summary": {
+      "zh": "三个开关：注入（局部补丁 config.toml + CDP 接管）、皮肤、任务仪表盘；后两者由本地服务托管各自的后台宿主。",
+      "en": "Three switches: inject (config.toml patch + CDP takeover), skin, and task dashboard; the last two are hosted by the local service."
+    },
+    "page": {
+      "title": "codex工具箱",
+      "titles": {
+        "zh": "codex工具箱",
+        "en": "Codex Toolbox"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 4399,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 4399
+    }
+  }
+}

@@ -1,0 +1,29 @@
+node_modules/
+*.tgz
+*.tmp-*
+npm-debug.log*
+.DS_Store
+
+# 运行时生成的副本与标记
+compat/default-tls.json
+compat/tls.json
+compat/localhost-cert.cer
+compat/localhost-cert.pem
+compat/.cert-installed
+compat/.launch-env-ok
+
+# hosts/ 下两个宿主运行时产生的日志与锁
+hosts/skin/skin-host.log
+hosts/skin/skin-host.pid
+hosts/tokenlens/standalone/tokenlens-host.log
+
+# 代理工具生成的校验缓存
+.agents/
+
+# 验收产物里的重物：截图证据与从 asar 抽出的厂商代码不入库
+qa/**/evidence/
+qa/**/asar/
+
+# qa 下的一次性抓取日志（含本机路径与会话 id）
+qa/**/logs/
+qa/*.log
