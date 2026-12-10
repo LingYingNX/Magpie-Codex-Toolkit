@@ -1,7 +1,7 @@
 /* Codex 皮肤 — renderer payload, injected by skin-host.ps1 over CDP */
 (function () {
   "use strict";
-  var VERSION = "0.2.2";
+  var VERSION = "0.2.6";
   var GLOBAL_KEY = "__codexSkinRuntime";
   var LS_KEY = "codexSkin.v1";
   var DB_NAME = "codexSkin";
@@ -242,6 +242,13 @@
     "html." + ON_CLASS + " main[class~=\"bg-surface\"] { background-color: transparent !important; }",
     "html." + ON_CLASS + " div[class~=\"bg-surface\"][class~=\"absolute\"][class~=\"inset-0\"] { background-color: transparent !important; }",
     "html." + ON_CLASS + " webview[class~=\"bg-surface\"] { background-color: transparent !important; }",
+    /* composer 卡片本体保留原生外观（用户口径：只去输入框外面的衬底，不动卡片里的色块）。
+       卡片只去掉自带的 1px 内发光（rgba(255,255,255,.2) 0 0 1px inset），那圈在壁纸上是一道亮边；
+       fill / blur / 圆角全部走客户端原值。 */
+    "html." + ON_CLASS + " [class*=\"ComposerLayoutRoot\"] { box-shadow: none !important; }",
+    /* footer 的 ::before 渐变 + ::after 实色块（--color-surface #354552）铺在卡片后面，卡片透明后
+       会从圆角和下半截透出来，还是一块灰蓝板。皮肤开启时一并清掉，壁纸铺满整个输入区。 */
+    "html." + ON_CLASS + " [class*=\"footer-\"]::before, html." + ON_CLASS + " [class*=\"footer-\"]::after { background: none !important; }",
     "html." + ON_CLASS + " { --app-shell-sidebar-docked-background: transparent; }",
     /* 16:9 为主；窄窗（<1000px 时不再限宽）下卡片会被压扁，min-height 兜住内容自然高度，overflow 防止溢出到卡片外 */
     ".cs-card { aspect-ratio: 16 / 9; min-height: 276px; overflow: hidden; padding: 10px; background: rgba(20,18,26,.66); backdrop-filter: blur(20px) saturate(120%); }",

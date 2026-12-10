@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { isSameOrigin, panelHtml, runSteps, staticPath, wantsHtml } from "../index.mjs";
+import { blocksCrossSite, isSameOrigin, panelHtml, runSteps, staticPath, wantsHtml } from "../index.mjs";
 
 test("same-origin check allows loopback and rejects opaque or foreign origins", () => {
   assert.equal(isSameOrigin("", 4399), true);
@@ -42,6 +42,14 @@ test("browser navigations get HTML while API clients still get JSON", () => {
   assert.equal(wantsHtml(withAccept("application/json")), false);
   assert.equal(wantsHtml(withAccept("application/json; charset=utf-8")), false);
   assert.equal(wantsHtml(withAccept("text/html,application/json")), false);
+});
+
+test("cross-site guard blocks tokenless API calls but allows the panel switch", () => {
+  assert.equal(blocksCrossSite("cross-site", "/api/inject", false), true);
+  assert.equal(blocksCrossSite("cross-site", "/api/inject", true), false);
+  assert.equal(blocksCrossSite("cross-site", "/", false), false);
+  assert.equal(blocksCrossSite("same-origin", "/api/inject", false), false);
+  assert.equal(blocksCrossSite("", "/api/inject", false), false);
 });
 
 test("a failing step does not stop the remaining steps", async () => {

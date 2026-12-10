@@ -24,6 +24,7 @@ hosts/tokenlens/standalone/tokenlens-host.log
 qa/**/evidence/
 qa/**/asar/
 
-# qa 下的一次性抓取日志（含本机路径与会话 id）
+# qa 下的一次性抓取日志和探针（含本机绝对路径与会话 id）
 qa/**/logs/
 qa/*.log
+qa/**/*.ps1

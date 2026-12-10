@@ -82,6 +82,8 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 - 插件服务启动时按 `~/.config/magpie/codex-toolbox-hosts.json` 对账：先清掉命令行匹配 `skin-host.ps1` / `tokenlens-host.mjs` 的孤儿进程，再按开关状态重新拉起；看门狗每 20s 检查一次，宿主异常退出且开关仍开则重拉。
 - 首次对账会 best-effort 注销旧的独立计划任务 `TokenLens Host` / `Codex Skin Host`，避免与子进程双开。两个宿主的代码是**随插件一起发布的副本**，放在 `hosts/skin` 与 `hosts/tokenlens`（不引用同级的独立仓库）：`hosts/skin/skin.js` + `skin-host.ps1`，`hosts/tokenlens/tokenlens.js` + `standalone/tokenlens-host.mjs`（含 adapter、rollout-history）。可用环境变量 `SKIN_DIR` / `TOKENLENS_DIR` 指向别处的副本。
 - 前提与注入相同：用户环境变量 `BUILD_FLAVOR=dev` + `CODEX_ELECTRON_CHROMIUM_SWITCHES`（Codex 在 9229 上开 CDP）。皮肤「检查更新」按钮依赖 `skin-host.ps1` 装的 `Runtime.addBinding`，走子进程方式时保持可用。
+- 两个注入副本的界面口径（2026-12-07）：皮肤只去输入框**外面**的衬底，卡片本体不动——composer 卡片保留客户端原生 fill/blur/22px 圆角（仅去掉 1px 内发光亮边），被清掉的是 `footer-` 容器的 `::before` 渐变与 `::after` 实色块（`--color-surface` #354552）：它们在卡片透明化尝试和原生半透明底下都会从卡片外围与下半截透出一整块灰蓝板。皮肤开启时这两层 `background:none`，壁纸铺到卡片边缘；关闭时随 html 类失效原样恢复（对比截图 `qa/skin-composer-2026-12-06/before.png` / `final-composer.png`，卡片内像素均差 15.8/765，外围均差 102.5/765）。仪表盘的 tok/s 读数改插「完全访问」按钮所在的绝对层（`data-placement="composer-access"`），紧跟按钮右缘 6px，不再被 access 簇的 `flex-grow` 顶到行中间（此前落在簇末尾，离文字 131px）。
+- **分支菜单旁的 git 增减徽标（2026-12-07）**：客户端原生分支菜单只有未提交文件数、没有 +/− 行数（行数统计 `branch-diff-stats` 只接代码审查面板）。插件在面板进程用本地 `git diff --shortstat HEAD` + `status --porcelain` 算工作区增减与未提交数（有上游时另给 ahead/behind），经 takeover 的同一条 CDP 连接每 5s 推给渲染器：分支按钮（`data-composer-navigation-target="branch"`）旁挂徽标，分支菜单打开时再把同一行 +/− 插进菜单内选中分支项下面（`role="menu"` 含「本地分支」文本才命中，1s tick 补挂，菜单重渲染不丢）。非 git 会话两处都不显示。数据链路不走假后端、不新增端口；检测当前仓库优先「可见 composer」的 React fiber 上的 `gitRootForStartingState`/`worktreeEnvironmentWorkspaceRoot`（隐藏预热 composer 的 fiber 会指错会话，必须按 rect 宽度挑可见的那个），回落分支按钮 fiber cwd，再回落 Query 缓存 git metadata。模块 `lib/git-badge.mjs`，渲染在 `lib/unlock.js`（v3 版本接管），`takeover.pushExpression` 复用单连接。关注入即停推送。
 
 ## 开
 
@@ -209,5 +211,18 @@ CDP 9229 上实测「点注入」一轮的耗时（`/api/state` 的 `lastTimings
 - **daemon 真健康**：\compat.running\ 现在是「心跳 && 8000 端口占用者是我们」，\/api/state.compat\ 增加 \listening\。
 - **配置还原单源真值**：\patchCodexConfig\ 与 \MANAGED_*\ 共用一张表；内联表比对先归一化，Codex 重写 config.toml 后仍能还原干净。
 - **环境变量备份不丢**：\clearLaunchEnv()\ 有任一 \eg\ 还原失败就抛错并保留 \codex-toolbox-env.json\。
-- **跨站防护**：\/api/inject\ 等接口对 \Sec-Fetch-Site: cross-site\ 直接 403（面板仍是无 JS 的 \<a>\ 开关）。
+- **跨站防护**：\/api/inject\ 等接口对无 token 的 \Sec-Fetch-Site: cross-site\ 请求 403（面板仍是无 JS 的 \<a>\ 开关）；用户点开关经 magpie 转发虽被标 cross-site，但带面板 token，放行由 token 校验负责，页面不再变成裸 JSON。
 - **仓库瘦身**：\qa/\ 只保留文档引用的验收证据（115 个 501 KB → 6 个 67 KB）。
+
+## 审计修复（2026-12-08）
+
+一轮全仓审计后落地的行为变更，`npm run check` 通过、`npm test` 88/88 通过：
+
+- **守护进程判定不再误杀**：守护进程把自身 PID 写进心跳文件（`codex-toolbox-compat.heartbeat`，格式 `{at,pid}`）；`netstat` 拿端口 PID 与心跳 PID 一致即认作自家 daemon，不一致或旧心跳才回落到 CIM 读命令行（含 `compat-daemon.mjs`）。原来只拿 `tasklist` 的镜像名 `node.exe`，任何 Node 服务都会被 `stopDaemon` 杀掉。命令行兜底每次要启 PowerShell（~2s），热路径走 PID 比对后 `/api/state` 从 ~2.7s 回到 ~70ms。
+- **MCP 工具调用不再阻塞**：`github.*` 工具实现全部改为 `ghAsync`，HTTP 的 `tools/call` 走 `mcpReplyAsync`；原来的 `execFileSync` 会堵住单线程后端最多 90 秒。`toolGetPrStatuses` 的多次查询改为并发。
+- **请求体一次解码**：POST body 先收 Buffer，`end` 里 `Buffer.concat(...).toString("utf8")`，修掉跨分块中文变替换字符；超过 1 MB 回 413。
+- **证书轮换撤销旧指纹**：证书过期后生成新证书时，同时从根/个人存储删掉旧指纹，不再逐年累积自签根证书。
+- **面板重启不刷页面**：启动时若开关已是开启且配置已注入，只重新 attach 接管，不重写 config、不 `Page.reload`，不再清掉用户正在输入的内容。
+- **GitHub 主机白名单**：`github.download_user_content` 与 `github.fetch` 一样只接受 `https://api.github.com/`，并补了回归测试。
+- **降低轮询开销**：git 徽标间隔 5s → 15s；解锁脚本的全 fiber 遍历改为首轮和每三轮一次（DOM 突变仍即时处理）。
+- **原子写合并**：`config` / `virtual-auth` / `tls-bundle` 三份临时文件加重命名助手合并为 `lib/atomic.mjs`；`CLAUDE.md` / `GEMINI.md` 恢复为指向 `AGENTS.md` 的符号链接。

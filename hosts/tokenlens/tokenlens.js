@@ -400,7 +400,7 @@
     style.textContent = `
       #${codexPlusUsageStatusLineId}{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin:6px 0 0;padding:0 10px;font:inherit;font-size:12px;line-height:17px;color:var(--color-token-text-secondary,rgba(205,205,215,.95));color:color-mix(in srgb,var(--color-token-text-primary,#dfdfdf) 82%,transparent);user-select:none}
       #${codexPlusUsageStatusLineId}[data-hidden="true"]{display:none}
-      #${codexPlusUsageStatusLineId}[data-placement="composer-footer"]{display:inline-flex;justify-content:flex-start;width:auto;margin:0 0 0 6px;padding:0;vertical-align:middle}
+      #${codexPlusUsageStatusLineId}[data-placement="composer-footer"],#${codexPlusUsageStatusLineId}[data-placement="composer-access"]{display:inline-flex;justify-content:flex-start;width:auto;margin:0 0 0 6px;padding:0;vertical-align:middle}
       [data-codex-plus-throughput-footer-host]{display:flex!important;align-items:center;min-width:0}
       #${codexPlusUsageStatusLineId} .codex-plus-usage-speed{display:inline-flex;align-items:center;gap:5px;box-sizing:border-box;max-width:100%;padding:1px 7px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-variant-numeric:tabular-nums;cursor:pointer;outline:none}
       #${codexPlusUsageStatusLineId} .codex-plus-usage-speed:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
@@ -3014,9 +3014,24 @@
     return [...host.children].find((child) => String(child.className || "").includes("col-start-3")) || null;
   }
 
+  // 「完全访问」那颗按钮挂在一个 pointer-events-none 的绝对定位层里（同层还有一份
+  // visibility:hidden 的占位副本），整簇靠 flex-grow 撑到 ~190px，按钮只占左端 66px。
+  // 直接插在 host 里会落在簇末尾，离文字一百多像素；插进这层才紧贴按钮右缘。
+  function codexPlusUsageAccessLayer(host) {
+    if (!host) return null;
+    const button = [...host.querySelectorAll("button")].find((item) => /完全访问|full access|always allow/i.test(item.textContent || ""));
+    const layer = button?.parentElement;
+    if (!layer || layer === host) return null;
+    const style = getComputedStyle(layer);
+    if (style.display === "none" || style.position !== "absolute") return null;
+    return layer;
+  }
+
   function codexPlusUsageNodePlaced(node, card, host = codexPlusUsageComposerFooterHost(card)) {
     if (!node?.isConnected) return false;
     if (!host) return node.previousElementSibling === card;
+    const accessLayer = codexPlusUsageAccessLayer(host);
+    if (accessLayer) return node.parentElement === accessLayer;
     if (node.parentElement !== host) return false;
     const anchor = codexPlusUsageFooterAnchor(host);
     return anchor ? node.nextElementSibling === anchor : node === host.lastElementChild;
@@ -3041,8 +3056,12 @@
     if (footerHost) {
       footerHost.setAttribute("data-codex-plus-throughput-footer-host", "true");
     }
-    node.dataset.placement = footerHost ? "composer-footer" : "below-composer";
-    if (footerHost) {
+    const accessLayer = footerHost ? codexPlusUsageAccessLayer(footerHost) : null;
+    node.dataset.placement = footerHost ? (accessLayer ? "composer-access" : "composer-footer") : "below-composer";
+    if (accessLayer) {
+      // 贴进按钮所在层：紧跟「完全访问」右缘，不会因为簇的 flex-grow 被推到中间。
+      accessLayer.appendChild(node);
+    } else if (footerHost) {
       // Slot it between the access cluster (col-start-1) and the model cluster
       // (col-start-3) so the readout sits to the right of 完全访问, not at the bottom.
       footerHost.insertBefore(node, codexPlusUsageFooterAnchor(footerHost));

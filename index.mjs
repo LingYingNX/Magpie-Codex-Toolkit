@@ -13,6 +13,7 @@ import { clearLaunchEnv, launchEnvStatus, setLaunchEnv } from "./lib/launch-env.
 import { certificateStatus, ensureCertificate, revokeCertificate } from "./lib/cert.mjs";
 import { ensureUiService, removeUiServiceTask, uiServiceStatus, PANEL_PORT } from "./lib/ui-service.mjs";
 import { hostStatus, setHost, reconcileHosts, startHostWatchdog } from "./lib/hosts.mjs";
+import { createGitBadgePoller } from "./lib/git-badge.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI = path.join(HERE, "ui");
@@ -52,6 +53,13 @@ export function wantsHtml(req) {
   const accept = String(req.headers["accept"] || "").toLowerCase();
   if (accept.includes("application/json")) return false;
   return accept.includes("text/html") || accept.includes("*/*") || accept === "";
+}
+
+// 跨站闸只挡没有面板 token 的自动触发（别的网页里的 <img>/fetch）。
+// 用户从面板点 <a> 开关时，magpie 转发会把导航打上 cross-site，
+// 但它带着面板页面里的 token；授权交给 tokenMatches，这里放行。
+export function blocksCrossSite(fetchSite, pathname, authorized) {
+  return fetchSite === "cross-site" && !authorized && pathname.startsWith("/api/");
 }
 
 function numberFrom(value, fallback, min, max) {
@@ -130,6 +138,7 @@ function serveStatic(res, rel) {
 }
 
 let takeover = null;
+let gitBadge = null;
 let busy = null;
 let busyError = null;
 let lastTimings = null;
@@ -171,12 +180,13 @@ async function cleanupEnabling() {
     ["launch env", async () => { await clearLaunchEnv(); }],
     ["certificate", async () => { await revokeCertificate(); }],
     ["virtual login", async () => { disableVirtualAuth(paths()); }],
-    ["takeover", async () => { await takeover.stop().catch(() => {}); }]
+    ["takeover", async () => { if (gitBadge) gitBadge.stop(); await takeover.stop().catch(() => {}); }]
   ]);
   if (errors.length) throw new Error(errors.join("; "));
 }
 
-async function applyInjection(enabling) {
+async function applyInjection(enabling, options = {}) {
+  const { startup = false } = options;
   busyError = null;
   const steps = [];
   const started = performance.now();
@@ -193,9 +203,10 @@ async function applyInjection(enabling) {
           const daemon = await ensureDaemon();
           if (!daemon.running) throw new Error("compat daemon failed: " + (daemon.lastError || ""));
         }],
-        ["config", async () => { setInjection(true); }],
-        ["takeover start", async () => { takeover.start(); }],
-        ["reload", async () => { await takeover.reload().catch(() => {}); }]
+        // 面板重启时配置与注入态本来就是一致的：只重新 attach，不重写配置、不刷新页面。
+        ["config", async () => { if (!startup) setInjection(true); }],
+        ["takeover start", async () => { takeover.start(); if (gitBadge) gitBadge.start(); }],
+        ["reload", async () => { if (!startup) await takeover.reload().catch(() => {}); }]
       ], { collector: steps, stopOnError: true });
     } else {
       const errors = await runSteps([
@@ -213,6 +224,7 @@ async function applyInjection(enabling) {
           // 关闭时刷新一次，让解锁脚本对 DOM 的改动（去掉的 disabled / 内联 opacity）
           // 立刻清掉、页面回到未注入外观；随即解绑注入。reload() 自带 1.2s 去重，
           // 不会和别的刷新请求叠加成「重复刷新」。
+          if (gitBadge) gitBadge.stop();
           await takeover.reload().catch(() => {});
           await takeover.stop().catch(() => {});
         }]
@@ -254,6 +266,7 @@ function start(options = {}) {
   const host = "127.0.0.1";
   const token = crypto.randomBytes(32).toString("hex");
   takeover = createTakeover({ port: numberFrom(options.cdpPort, 9229, 1, 65535) });
+  gitBadge = createGitBadgePoller({ takeover });
   const tokenMatches = (given) => {
     const left = Buffer.from(String(given || ""));
     const right = Buffer.from(token);
@@ -270,8 +283,9 @@ function start(options = {}) {
     // 开关是 GET 链接（面板没有 JS），浏览器不会给这类请求带 Origin；
     // 用 Sec-Fetch-Site 挡跨站触发：别的网页里的 <img src="…/api/inject?token=…">
     // 会带 cross-site，用户自己点面板里的链接是 same-origin / none。
+    // magpie 页面每次会话的 GUI 端口随机，boot.js 跳到 4399 会被判 cross-site，
+    // 所以这道闸只管有副作用的 /api/*，页面导航（GET / 与静态资源）照常渲染。
     const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
-    if (fetchSite === "cross-site") return json(res, 403, { error: "cross-site" });
     if (req.method === "OPTIONS") {
       res.writeHead(204, { allow: "GET, POST, OPTIONS" });
       return res.end();
@@ -279,6 +293,7 @@ function start(options = {}) {
 
     const url = new URL(req.url || "/", "http://" + hostHeader);
     const suppliedToken = url.searchParams.get("token") || String(req.headers["x-service-token"] || "");
+    if (blocksCrossSite(fetchSite, url.pathname, tokenMatches(suppliedToken))) return json(res, 403, { error: "cross-site" });
 
     if (req.method === "GET" && url.pathname === "/") {
       return renderIndex(res, token, panelFlags(), 200, busyError);
@@ -363,7 +378,7 @@ function start(options = {}) {
       const current = state();
       if (current.enabled) {
         busy = "enabling";
-        setImmediate(() => { applyInjection(true); });
+        setImmediate(() => { applyInjection(true, { startup: current.injected }); });
       } else if (!current.configOk) {
         busy = "disabling";
         setImmediate(() => { applyInjection(false); });
