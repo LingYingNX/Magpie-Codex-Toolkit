@@ -7,6 +7,12 @@ import { execFileSync } from "node:child_process";
 
 import { parseShortstat, parsePorcelain, badgeExpression, repoStats, createGitBadgePoller, DETECT_REPO_EXPRESSION } from "../lib/git-badge.mjs";
 
+// Codex 给子进程注入 GIT_CONFIG_COUNT + GIT_CONFIG_VALUE_n 却不注入 KEY_n，
+// 继承下来任何 git 命令都会直接报 “missing config key”。测试里清掉再起临时仓库。
+for (const key of Object.keys(process.env)) {
+  if (/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(key)) delete process.env[key];
+}
+
 test("parseShortstat 提取增减行数，空输出归零", () => {
   assert.deepEqual(parseShortstat(" 4 files changed, 34 insertions(+), 6 deletions(-)"), { additions: 34, deletions: 6 });
   assert.deepEqual(parseShortstat(" 1 file changed, 2 insertions(+)"), { additions: 2, deletions: 0 });
