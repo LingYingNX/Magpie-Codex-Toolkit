@@ -57,7 +57,7 @@ magpie 侧栏插件。面板从上往下三个开关：**注入**、**皮肤**�
 
 资料库的两条路不能混：browse（`POST /files/library`）只列**文件**，每条是原始记录，客户端会自己包成 `{node:{…}}`；目录走 `GET /files/library/nodes`，那里每条是节点（`name` / `kind:"directory"`）。早先 browse 也回 `{node:{…}}`，客户端把整条当原始记录读，于是 `name` 变 `undefined`、`id` 被埋进 `node.node`，渲染期 `node.id.split()` 直接抛错，整页崩成「出了点问题」。
 
-批量移植：`tools/extract-api-shapes.mjs` 从客户端包里抽出**全部 1249 个接口路径**，再对其中能定位到响应字段的 430 个生成应答模板，写进 `compat/api-shapes.json`；后端按「录制 → 模板 → 形状目录 → 通用兜底」的顺序取应答。客户端升级后重跑一次即可刷新目录：
+批量移植：`tools/extract-api-shapes.mjs` 从客户端包里抽出**全部 1249 个接口路径**，再对其中能定位到响应字段的 430 个生成应答模板，写进 `compat/api-shapes.json`。应答由 `lib/compat-resolver.mjs`（compatibility response resolver）统一决定来源，真实顺序是：`replyForAsync` 先匹配 GitHub 精确路由（连接、PR 搜索、评审、diff、connector link 等，走真实 `gh`）→ 同步来源 `replyFor` 依次为 token / well-known 404 / 插件目录 / 手写专用路由（eligibility、beacons、tpp、accounts settings 与 policy、`HAND_WRITTEN_SHAPES`）/ 精确录制 / 插件模板 / library / conversation / 形状目录 / 通用合成兜底。`/ps/mcp` 不在这个 resolver 里，由 HTTP 入口单独处理。客户端升级后重跑一次即可刷新形状目录：
 
 ```
 node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<版本>_x64__2p2nqsd0c76g0\app\resources\webview.asar" compat/api-shapes.json
