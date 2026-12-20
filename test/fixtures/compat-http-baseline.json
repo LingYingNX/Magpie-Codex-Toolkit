@@ -1,0 +1,419 @@
+{
+  "note": "Captured from main@9469b2d over HTTPS before the resolver split; GET /wham/github/connections is excluded because it calls the live gh CLI.",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/backend-api/accounts/check/v4-2023-04-27",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 10016,
+      "sha256": "a900ead032955217644f13c1962e379f8e150deec995bd151d1fefebad367978"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/accounts/optimized/check",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 1658,
+      "sha256": "231331093b8831fe711503f5bbcdeb52be1ce2eef399fb571a5aaa29db729ab4"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/accounts/verified_access",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 162,
+      "sha256": "649ff53decf6fde018e43a333f2220ee89671dbda633915c19b8dad3498879c6"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/aip/connectors/connector_76869538009648d5b282a4bb21c3d157",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 2208,
+      "sha256": "162f8355e5f68def6efa0535e274c07090fee5f209ff79acc3c29e8ccfd72c3b"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/aip/first-party/eligibility",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 151,
+      "sha256": "cafc08c8e87dde2f3618e6abcb10ef1f2f5cee02855359ce0f038d81b68fda60"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/amphora/notifications",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 26,
+      "sha256": "802553621f94dc57e72cc7d7980b40e91c3dc3d9ffe3bf997ad6494467b8f1cd"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/automations",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 26,
+      "sha256": "802553621f94dc57e72cc7d7980b40e91c3dc3d9ffe3bf997ad6494467b8f1cd"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/beacons/home",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 2,
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/celsius/ws/user",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 43,
+      "sha256": "880060da1ad99f68c50707f08cc9069e69b8ef1d492a4957f794ccf5b711ee78"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/college-plan/availability",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 19,
+      "sha256": "9c9729d235cfd4897778afaf5651db6b7e91ca68f8c5d052d66de5e09734d668"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/conversations",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 45,
+      "sha256": "c5fb109584e651b55dea36c077a25c3fb84bd1fa60edf98a43496ee995c92840"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/files/library/storage/usage",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 182,
+      "sha256": "1997bc21580cc3faf485b03052c597d718147b4f142baeccadcfe85eac5d216e"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/gift-credits/senders/eligibility",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 18,
+      "sha256": "9b5179ea2a77fe69b294fbd2ed504eacbfbe048ede58967b43af2ca537144b1f"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/gizmos/snorlax/sidebar",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 26,
+      "sha256": "802553621f94dc57e72cc7d7980b40e91c3dc3d9ffe3bf997ad6494467b8f1cd"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/images/init",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 26856,
+      "sha256": "fff79104cd4e73c7b6c76096fe33bf5aa4c507343ab44d5d66c1c3b7675c4e0e"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/images/styles",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 77761,
+      "sha256": "86a971f1cada4e2d941317f328d4919bd0e688486cdfac7aafb5abdd55ceec92"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/me",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 303,
+      "sha256": "36a320fa1cab9fa5ec5140ebde0ad8c30443ef2dbc60360113c1e9af13947a9a"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/models",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 33904,
+      "sha256": "78ea516b5e754285de2684ed6e726197e2426d39100d125de4cd9af50a62f7e0"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/my/recent/image_gen",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 26,
+      "sha256": "802553621f94dc57e72cc7d7980b40e91c3dc3d9ffe3bf997ad6494467b8f1cd"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/pages/import/prism/eligibility",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 5,
+      "sha256": "fcbcf165908dd18a9e49f7ff27810176db8e9f63b4352213741664245224f8aa"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/pins",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 2,
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/profiles/me",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 189,
+      "sha256": "9924c29aa74f533dcab8abaa834541fd69b18a981547ed2e53fbb9ab1d0ccdeb"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/prompt_library/",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 80,
+      "sha256": "e0cb5da2768f5507fceeb70d8e014e7c94602667c22d9f87dc162391e803f774"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/connectors/by-template",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 17,
+      "sha256": "1127a37d779c5398bd994177b72e7211ca75e0586f597dd8b817d19ee41f3331"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/canonical-app/connector_openai_plugin_creator",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 5478,
+      "sha256": "21fdb8a523eca4be6f60ca2c050be0a76e2b1baaa00bbbc263dea7d38071ddea"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/home",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 137638,
+      "sha256": "76290c4efeef39fc3b63dce541f0b8e38c4ec71fac2f69f42112fb0d6af70fab"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/installed",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 34057,
+      "sha256": "8780c7aedb54cf6de45c5229424e93802ad1302898cd10a2fb38cb7ee3ae22b1"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/list",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 632797,
+      "sha256": "c95ef087f63237e6ee2d0cb1009ef20cfe9b4ffdc80bb167bf8341927a2d4f3d"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/plugin_asdk_app_695bfc98071c8191bac7bc479aa27de7",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 7935,
+      "sha256": "794ba2b7c7a48a6531b9905387dd7f463956f9cde992d21ccaa806980322ac80"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/plugin_asdk_app_697d413990c88191a2bf4799604f8f6c",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 9227,
+      "sha256": "30dfb27168fb3f68637cf7ab9d6d38ba3f626637611699caf8b4c3667578b130"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/plugin_asdk_app_69a1d78e929881919bba0dbda1f6436d",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 2808,
+      "sha256": "7a2b13040b39b39f9d48b447de19cb769a45bbf32529ef1d3032ebde9aad6097"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/plugin_asdk_app_69c18c28f1188191bf5b8445c4ab0a2e",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 12214,
+      "sha256": "84f762c3e0ba864e3b03d2ad9a0e36c3a80261a4aad755add53d9f0d0f6415f4"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/ps/plugins/plugin_connector_1p_ab21a553bfbc81919ea8fd1858e3ffa7",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 8562,
+      "sha256": "363b7e84d1ac735012e6ca56329cf97cb3d9cee3ae30737c9ed74d236df11a66"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/referrals/invite/eligibility",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 384,
+      "sha256": "591942b09b894d89e5ff881c2b6f90b5ababd5c533f3d12fe487705eca4381bc"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/settings/is_adult",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 165,
+      "sha256": "9db02a2025f83400fbd60b00027ca255ed527cf2e4e6168e1e98a85c5cc18c35"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/settings/user",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 12245,
+      "sha256": "d342d28a42942823bc2d3953ff22cf2d54edde41f6dbe465182b7f4742a11364"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/subscriptions/auto_top_up/settings",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 262,
+      "sha256": "9d0805700db5b73b8ca02e8532d8f46e1f49548d10f9faf34e8e6bd940cabbd1"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/suggested_automations",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 20412,
+      "sha256": "1e2c5fd86614fe116fc4645ddf02520a9fa34c5bcab22d763c66de7ff7d2a493"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/system_hints",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 9546,
+      "sha256": "7aa3d12741a1be127ab305873ca155f522690cc9534cddf4127301ab4454e4b2"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/tbo",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 26,
+      "sha256": "802553621f94dc57e72cc7d7980b40e91c3dc3d9ffe3bf997ad6494467b8f1cd"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/wham/accounts/check",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 711,
+      "sha256": "4d8491c2717d6b67f2ce3ed9aaaf143fd3826b99c381c0f9445d197a5619217f"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/wham/onboarding/context",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 200,
+      "sha256": "610a5b5877f8496c131eebb43ba2bcb242f85d9ec7fa1e3383e6c2e48e583113"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/wham/profiles/me",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 683,
+      "sha256": "287fb9caec873592fae05575739a80972d0184200d8ad409d22e671a06167fcf"
+    },
+    {
+      "method": "GET",
+      "path": "/backend-api/wham/usage",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 708,
+      "sha256": "5288fda4230a1f9f880bca8895007bed9cbef7ecc584577dcbbd8a56203b287f"
+    },
+    {
+      "method": "POST",
+      "path": "/backend-api/files/library",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 26,
+      "sha256": "802553621f94dc57e72cc7d7980b40e91c3dc3d9ffe3bf997ad6494467b8f1cd"
+    },
+    {
+      "method": "POST",
+      "path": "/backend-api/wham/statsig/bootstrap",
+      "status": 200,
+      "contentType": "application/json",
+      "cacheControl": "no-store",
+      "bytes": 1286830,
+      "sha256": "6a3380ab90965f725486b28c6fdf9e7a27b5c4ff352c8ec9c1b8eb21c6410932"
+    }
+  ]
+}
