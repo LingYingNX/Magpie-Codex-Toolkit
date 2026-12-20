@@ -21,17 +21,19 @@ test("static path guard rejects traversal and unknown extensions", () => {
   assert.equal(staticPath("/%2e%2e/package.json"), null);
 });
 
-test("panel renders all three switches and escapes the error text", () => {
-  const html = panelHtml("tok", { inject: false, skin: true, dashboard: false }, "<b>bad</b>");
+test("panel renders all four switches and escapes the error text", () => {
+  const html = panelHtml("tok", { inject: false, skin: true, dashboard: false, slash: true }, "<b>bad</b>");
   assert.match(html, /id="toggle-inject"[^>]*aria-checked="false"/);
   assert.match(html, /id="toggle-skin"[^>]*aria-checked="true"/);
   assert.match(html, /id="toggle-dashboard"[^>]*aria-checked="false"/);
+  assert.match(html, /id="toggle-slash"[^>]*aria-checked="true"/);
   assert.match(html, /href="\/api\/inject\?token=tok"/);
   assert.match(html, /href="\/api\/host\/skin\?token=tok"/);
   assert.match(html, /href="\/api\/host\/dashboard\?token=tok"/);
+  assert.match(html, /href="\/api\/host\/slash\?token=tok"/);
   assert.match(html, /&lt;b&gt;bad&lt;\/b&gt;/);
   assert.doesNotMatch(html, /<b>bad<\/b>/);
-  assert.match(panelHtml("tok", { inject: true, skin: false, dashboard: true }, ""), /id="toggle-inject"[^>]*aria-checked="true"/);
+  assert.match(panelHtml("tok", { inject: true, skin: false, dashboard: true, slash: false }, ""), /id="toggle-inject"[^>]*aria-checked="true"/);
 });
 
 test("browser navigations get HTML while API clients still get JSON", () => {

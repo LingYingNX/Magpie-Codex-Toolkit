@@ -13,6 +13,7 @@ import { clearLaunchEnv, launchEnvStatus, setLaunchEnv } from "./lib/launch-env.
 import { certificateStatus, ensureCertificate, revokeCertificate } from "./lib/cert.mjs";
 import { ensureUiService, removeUiServiceTask, uiServiceStatus, PANEL_PORT } from "./lib/ui-service.mjs";
 import { hostStatus, setHost, reconcileHosts, startHostWatchdog } from "./lib/hosts.mjs";
+import { slashHostStatus, setSlashHost, reconcileSlashHost, startSlashWatchdog } from "./lib/slash-host.mjs";
 import { createGitBadgePoller } from "./lib/git-badge.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -90,7 +91,9 @@ function panelRows(token, flags) {
     ["skin", "皮肤", "/api/host/skin" + q, flags.skin,
       ["开启后给 Codex 桌面版加壁纸，并在「设置 → 外观」里出现皮肤面板"]],
     ["dashboard", "任务仪表盘", "/api/host/dashboard" + q, flags.dashboard,
-      ["开启后在 Codex 输入框下方显示实时 tok/s 与用量面板"]]
+      ["开启后在 Codex 输入框下方显示实时 tok/s 与用量面板"]],
+    ["slash", "Codex 斜杠技能", "/api/host/slash" + q, flags.slash,
+      ["开启后 Codex 的 / 命令可触发 Skills；首次开启需完全退出并重启 Codex"]]
   ];
   return items.map((item) => {
     const [id, label, href, on, notes] = item;
@@ -101,7 +104,12 @@ function panelRows(token, flags) {
 
 function panelFlags() {
   const st = hostStatus();
-  return { inject: state().enabled, skin: st.skin.running, dashboard: st.dashboard.running };
+  return {
+    inject: state().enabled,
+    skin: st.skin.running,
+    dashboard: st.dashboard.running,
+    slash: slashHostStatus().enabled
+  };
 }
 
 export function panelHtml(token, flags, error) {
@@ -311,6 +319,7 @@ function start(options = {}) {
         certificate: certificateStatus(),
         uiService: uiServiceStatus(),
         hosts: hostStatus(),
+        slash: slashHostStatus(),
         busy,
         busyError,
         lastTimings
@@ -337,7 +346,32 @@ function start(options = {}) {
 
     if (req.method === "GET" && url.pathname === "/api/hosts/state") {
       if (!tokenMatches(suppliedToken)) return json(res, 403, { error: "bad token" });
-      return json(res, 200, { ok: true, hosts: hostStatus(), busy, busyError });
+      return json(res, 200, { ok: true, hosts: hostStatus(), slash: slashHostStatus(), busy, busyError });
+    }
+
+    if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/host/slash") {
+      if (!tokenMatches(suppliedToken)) {
+        if (wantsHtml(req)) return renderIndex(res, token, panelFlags(), 403, "bad token");
+        return json(res, 403, { error: "bad token" });
+      }
+      if (busy) {
+        if (wantsHtml(req)) return renderIndex(res, token, panelFlags(), 409, "busy: " + busy);
+        return json(res, 409, { error: "busy", busy, busyError });
+      }
+      busy = "host:slash";
+      let slashError = "";
+      try {
+        const next = await setSlashHost(!slashHostStatus().enabled);
+        // 宿主脚本缺失 / 启动失败时 ensure() 只记 lastError 不抛：把原因显示在面板错误行，
+        // 否则开关会显示「开」而实际什么都没发生。
+        if (next.lastError) slashError = next.lastError;
+      } catch (error) {
+        slashError = String((error && error.message) || error);
+      } finally {
+        busy = null;
+      }
+      renderIndex(res, token, panelFlags(), 200, slashError);
+      return;
     }
 
     if ((req.method === "GET" || req.method === "POST") &&
@@ -386,6 +420,8 @@ function start(options = {}) {
       try {
         reconcileHosts();
         startHostWatchdog();
+        reconcileSlashHost();
+        startSlashWatchdog();
       } catch (error) {
         busyError = String((error && error.message) || error);
       }

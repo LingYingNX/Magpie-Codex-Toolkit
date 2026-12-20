@@ -9,6 +9,7 @@
 
 ## Commands (verified 2026-12-04)
 > Source: `package.json` scripts. No CI, no TypeScript, no linter/formatter installed.
+> `hosts/slash/slash-host.ps1` must keep its UTF-8 BOM — Windows PowerShell 5.1 reads a BOM-less script as ANSI and fails to parse the Chinese comments.
 
 <!-- AGENTS-GENERATED:START commands -->
 | Task | Command | ~Time |
@@ -49,9 +50,12 @@ lib/virtual-auth.mjs   reversible virtual ChatGPT login in auth.json
 lib/launch-env.mjs     Codex++ launcher env vars (4 vars + merged NO_PROXY, saved + restored)
 lib/cert.mjs           silent certutil install + registry-based uninstall
 lib/hosts.mjs          supervises the skin + task-dashboard host child processes (start/stop/reconcile/watchdog)
+lib/slash-host.mjs     supervises the slash-skills host; switch state = enabled/disabled/refresh marker files
+lib/slash-skills.js    injected into the Codex renderer; merges local skills into the `/` command menu
 lib/git-badge.mjs      branch-menu git +/− badge: local git stats pushed over the takeover CDP link
 hosts/skin/            vendored skin payload + CDP host (copied from Codex-skin, self-contained)
 hosts/tokenlens/       vendored TokenLens payload + host (copied from TokenLens-for-Codex)
+hosts/slash/           slash-skills CDP host (ported from SkillBox; payload lives in lib/slash-skills.js)
 lib/hidden-command.mjs  wscript launcher for windowless scheduled tasks
 lib/ui-service.mjs     scheduled task keeping the 4399 panel alive; reads the port from package.json
 lib/compat-daemon.mjs  detached HTTPS :8000 backend entry point
@@ -70,6 +74,7 @@ README.md            method, scope, known limits
 | Preserving user values | `lib/toml.mjs` `ensureTopLevel` | Insert a default only when the key is absent |
 | Reversible injection | `lib/config.mjs` `setInjection` | Save original text, restore only managed fields |
 | No-JS switch | `ui/index.html` + `index.mjs` | Plain `<a>` link, server renders `aria-checked` |
+| Marker-file switch | `lib/slash-host.mjs` + `hosts/slash/slash-host.ps1` | Host watches `enabled`/`disabled`/`refresh` files; the panel waits for `status.json` to say `disabled` before killing it |
 <!-- AGENTS-GENERATED:END golden-samples -->
 
 ## Key Decisions
@@ -109,6 +114,7 @@ README.md            method, scope, known limits
 - **`qa/` 只留文档引用的证据**：`ACCEPTANCE-MATRIX.md`、两份 `REPORT.md` 与三张 `evi-*.png` 保留，其余 109 个一次性 probe/`find-*.py`/抓取日志已删（115 个 501 KB → 6 个 67 KB），`qa/**/logs/` 进 `.gitignore`（日志里有本机绝对路径与会话 id）。
 - **不重复刷新**：`takeover.reload()` 加去重+并发闸（1.2s 内重复只算一次），避免同一次操作连刷两下；`addScriptToEvaluateOnNewDocument` 是**会话级**的——掉线重连 / stop→start 都是新会话，旧注册失效，所以每次 attach 都要重新注册（同会话内 tick 不重复 attach，不会叠加），否则整页加载拿不到解锁脚本。开启/关闭各只刷新一次（关闭那次用于清掉解锁脚本对 DOM 的改动）。实测点输入框并输入文字不触发 reload、不触发 re-attach（`reloadCount`/`attachCount` 不变，`performance.timeOrigin`/sessionStorage 加载计数不变），故焦点/输入上的重复刷新不在 `unlock.js`/`takeover.mjs`。
 - **2026-12-08 全仓审计修复**：守护进程心跳写自身 PID，端口 PID 与心跳一致才认作自家 daemon，避免 stopDaemon 误杀任意 node.exe；命令行 CIM（~2s）只作旧心跳兜底，热路径 netstat + PID 比对让 /api/state 保持 ~70ms；github.* 工具全部改 ghAsync，HTTP MCP 的 tools/call 走 mcpReplyAsync，不再用 execFileSync 堵死单线程后端；POST body 先收 Buffer 再一次 UTF-8 解码，超 1 MB 回 413；证书轮换撤销过期旧指纹；面板重启只重新 attach、不再重写 config 或 Page.reload；github.download_user_content 与 github.fetch 一样只接受 api.github.com；git 徽标间隔 15s、unlock 全 fiber 遍历改为首轮和每三轮一次；三份原子写助手合并为 lib/atomic.mjs，CLAUDE.md / GEMINI.md 恢复符号链接。
+- **斜杠技能（2026-12-20，移植自 SkillBox `skills快捷调用`）**：`lib/slash-skills.js` 包装 `Array.prototype.filter`，在客户端过滤 `/` 命令列表时把 React Query 缓存里 `skills/list` 的技能项并进去（`triggers:["/"]`、`onSelect` 调 `composerController.insertSkillMentionAtSelection`）；`$` 触发不受影响。开关由 `lib/slash-host.mjs` + `hosts/slash/slash-host.ps1` 实现，状态用 `~/.config/magpie/codex-toolbox-slash/` 下的 `enabled` / `disabled` / `refresh` 标记文件表达，宿主自己读并写 `status.json`；面板关闭时等 `status.json` 变成 `disabled`（宿主已 `uninstall` 并把 `Array.prototype.filter` 还原）再收尸，否则包装会留到下次整页加载。**两条必须记住**：① `slash-host.ps1` 必须带 UTF-8 BOM，Windows PowerShell 5.1 按 ANSI 读无 BOM 文件会把中文注释解析失败（实测 `Unexpected token '}'`）；② 载荷 KEY 改成 `__codexToolboxSlash`，与 SkillBox 仍在跑的 `__codexSlashSkills` 共存，两边都按 `id` 去重不会出重复项（实测同页两个载荷并存，154 项）。CDP 前提与皮肤/仪表盘相同（`BUILD_FLAVOR=dev` + `CODEX_ELECTRON_CHROMIUM_SWITCHES` 开 9229）；Codex 升级后若 `skills/list` 查询键或 `insertSkillMentionAtSelection` 改名，菜单项会静默消失（宿主日志只有 injected/refreshed）。
 - Remaining: turning the switch off only takes effect after Codex restarts; the extracted shape catalog is heuristic for the long tail (use the request log); Ctrl+, opens Settings only on some attempts; 健康 has no data source (entry hidden via eligibility); 地图 needs the host-injected Mapbox token `__OAI_MAPBOX_PUBLIC_ACCESS_TOKEN__`; the scheduled-page suggestion card no longer errors but cannot start a task (that path needs the ChatGPT web-session `/backend-api/conversation`, which magpie does not serve); an empty Code Review group still draws one 「无法加载 Pull Request」 row that no backend shape changes.
 - Code Review detail needed three more shapes, all verified on 2026-12-05: `/wham/github/operations/account` must return `account.hostId` (missing it, the client parses `environment-git:hosted:` on `undefined` and the 更改 tab dies with `TypeError: … reading 'startsWith'`); `gh-pr-diff` must return `{status, canonical, headRevision, unifiedDiff}`; `initial-detail`'s `metadata` must be the `gh-pr-metadata` shape, its `summary` needs `baseRevision`, and `gh-pr-mergeability` must answer `{status, baseRevision, headRevision, canMerge, mergeBlocker, …}`. `/public-api/gizmos/*` must answer `{cuts:[], workspace_filtered:false, list:{items:[],cursor:null}}` (a bare `{}` crashes the GPT page on `cuts.filter`), and `/backend-api/tpp/models/` must answer `{options:[…]}` (a bare `{}` makes the suggestion card show 「无法启动此推荐任务」). Evidence: `qa/acceptance-2026-12-05/REPORT.md`.
 
@@ -128,8 +134,9 @@ README.md            method, scope, known limits
 |---------|-------|
 | Package | `magpie-codex-toolbox` (ESM, Node >=22) |
 | magpie page | `codex工具箱`, service port 4399 (read from `magpie.options.port` in package.json) |
-| Switch | three switches (注入 / 皮肤 / 任务仪表盘) as `<a>` links + note lines; no page JavaScript |
+| Switch | four switches (注入 / 皮肤 / 任务仪表盘 / Codex 斜杠技能) as `<a>` links + note lines; no page JavaScript |
 | State | `~/.config/magpie/codex-toolbox-state.json` |
+| Slash state | `~/.config/magpie/codex-toolbox-slash/` (`enabled` / `disabled` / `refresh` markers, `status.json`, `slash-host.log`) |
 | Library | `~/.config/magpie/codex-toolbox-library.json` (folders created in the Codex library) |
 | TLS bundle | `~/.config/magpie/codex-toolbox-tls.json` |
 | Backups | `~/.codex/config.toml.codex-toolbox.bak`, `~/.codex/auth.json.codex-toolbox-virtual.bak`, `~/.config/magpie/codex-toolbox-env.json` |
@@ -148,7 +155,7 @@ README.md            method, scope, known limits
 - Adding runtime dependencies
 - Restarting or killing Codex / magpie processes
 - Any change under `C:/Program Files/WindowsApps/`
-- Adding UI controls beyond the three existing switches (注入 / 皮肤 / 任务仪表盘)
+- Adding UI controls beyond the four existing switches (注入 / 皮肤 / 任务仪表盘 / Codex 斜杠技能)
 
 ### Never Do
 - Write `auth.json` outside the Codex++ virtual-account path in `lib/virtual-auth.mjs`: that path must copy `auth.json` to `auth.json.codex-toolbox-virtual.bak` before the first write, keep the original `OPENAI_API_KEY`, and restore byte-for-byte when the switch turns off. Never forge tokens for any other purpose.

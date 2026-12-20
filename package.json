@@ -6,7 +6,7 @@
   "main": "./index.mjs",
   "scripts": {
     "test": "node --test test/",
-    "check": "node --check index.mjs && node --check lib/atomic.mjs && node --check lib/toml.mjs && node --check lib/config.mjs && node --check lib/takeover.mjs && node --check lib/chatgpt-compat.mjs && node --check lib/virtual-auth.mjs && node --check lib/compat-daemon.mjs && node --check lib/launch-env.mjs && node --check lib/cert.mjs && node --check lib/tls-bundle.mjs && node --check lib/hosts.mjs && node --check lib/git-badge.mjs && node --check lib/ui-service.mjs && node --check lib/hidden-command.mjs && node --check lib/unlock.js && node --check page/boot.js"
+    "check": "node --check index.mjs && node --check lib/atomic.mjs && node --check lib/toml.mjs && node --check lib/config.mjs && node --check lib/takeover.mjs && node --check lib/chatgpt-compat.mjs && node --check lib/virtual-auth.mjs && node --check lib/compat-daemon.mjs && node --check lib/launch-env.mjs && node --check lib/cert.mjs && node --check lib/tls-bundle.mjs && node --check lib/hosts.mjs && node --check lib/slash-host.mjs && node --check lib/slash-skills.js && node --check lib/git-badge.mjs && node --check lib/ui-service.mjs && node --check lib/hidden-command.mjs && node --check lib/unlock.js && node --check page/boot.js"
   },
   "license": "MIT",
   "engines": {
@@ -30,8 +30,8 @@
   "magpie": {
     "name": "codex工具箱",
     "summary": {
-      "zh": "三个开关：注入（局部补丁 config.toml + CDP 接管）、皮肤、任务仪表盘；后两者由本地服务托管各自的后台宿主。",
-      "en": "Three switches: inject (config.toml patch + CDP takeover), skin, and task dashboard; the last two are hosted by the local service."
+      "zh": "四个开关：注入（局部补丁 config.toml + CDP 接管）、皮肤、任务仪表盘、Codex 斜杠技能；后三者由本地服务托管各自的后台宿主。",
+      "en": "Four switches: inject (config.toml patch + CDP takeover), skin, task dashboard, and Codex slash skills; the last three are hosted by the local service."
     },
     "page": {
       "title": "codex工具箱",

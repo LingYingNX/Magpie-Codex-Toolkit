@@ -1,6 +1,6 @@
 # codex工具箱
 
-magpie 侧栏插件。面板从上往下三个开关：**注入**、**皮肤**、**任务仪表盘**，每个开关一行说明，无页面脚本、无设计台。注入走 `config.toml` 局部补丁 + 9229 CDP 接管；皮肤与任务仪表盘是各自的后台宿主，现在由插件服务统一托管（`lib/hosts.mjs`）。
+magpie 侧栏插件。面板从上往下四个开关：**注入**、**皮肤**、**任务仪表盘**、**Codex 斜杠技能**，每个开关一行说明，无页面脚本、无设计台。注入走 `config.toml` 局部补丁 + 9229 CDP 接管；皮肤、任务仪表盘、斜杠技能是各自的后台宿主，由插件服务统一托管（`lib/hosts.mjs` / `lib/slash-host.mjs`）。
 
 ## 做法
 
@@ -85,6 +85,18 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 - 两个注入副本的界面口径（2026-12-07）：皮肤只去输入框**外面**的衬底，卡片本体不动——composer 卡片保留客户端原生 fill/blur/22px 圆角（仅去掉 1px 内发光亮边），被清掉的是 `footer-` 容器的 `::before` 渐变与 `::after` 实色块（`--color-surface` #354552）：它们在卡片透明化尝试和原生半透明底下都会从卡片外围与下半截透出一整块灰蓝板。皮肤开启时这两层 `background:none`，壁纸铺到卡片边缘；关闭时随 html 类失效原样恢复（对比截图 `qa/skin-composer-2026-12-06/before.png` / `final-composer.png`，卡片内像素均差 15.8/765，外围均差 102.5/765）。仪表盘的 tok/s 读数改插「完全访问」按钮所在的绝对层（`data-placement="composer-access"`），紧跟按钮右缘 6px，不再被 access 簇的 `flex-grow` 顶到行中间（此前落在簇末尾，离文字 131px）。
 - **分支菜单旁的 git 增减徽标（2026-12-07）**：客户端原生分支菜单只有未提交文件数、没有 +/− 行数（行数统计 `branch-diff-stats` 只接代码审查面板）。插件在面板进程用本地 `git diff --shortstat HEAD` + `status --porcelain` 算工作区增减与未提交数（有上游时另给 ahead/behind），经 takeover 的同一条 CDP 连接每 5s 推给渲染器：分支按钮（`data-composer-navigation-target="branch"`）旁挂徽标，分支菜单打开时再把同一行 +/− 插进菜单内选中分支项下面（`role="menu"` 含「本地分支」文本才命中，1s tick 补挂，菜单重渲染不丢）。非 git 会话两处都不显示。数据链路不走假后端、不新增端口；检测当前仓库优先「可见 composer」的 React fiber 上的 `gitRootForStartingState`/`worktreeEnvironmentWorkspaceRoot`（隐藏预热 composer 的 fiber 会指错会话，必须按 rect 宽度挑可见的那个），回落分支按钮 fiber cwd，再回落 Query 缓存 git metadata。模块 `lib/git-badge.mjs`，渲染在 `lib/unlock.js`（v3 版本接管），`takeover.pushExpression` 复用单连接。关注入即停推送。
 
+## Codex 斜杠技能（宿主开关）
+
+把本地 Skills 并入 Codex 输入框的 `/` 命令菜单（移植自 SkillBox `skills快捷调用` 的斜杠功能）。客户端本来就有 `skills/list` 数据与 `insertSkillMentionAtSelection`，只是没有把技能列进 `/` 菜单；载荷在渲染器里包装 `Array.prototype.filter`，在客户端过滤命令列表时把 React Query 缓存里的技能项并进去（`triggers:["/"]`、`group:"Skills"`，按 `id` 去重），`$` 触发保持原样。
+
+- 宿主：`hosts/slash/slash-host.ps1`（`lib/slash-host.mjs` 拉起）。与皮肤/仪表盘同一套路——等 9229 CDP、附着 `app://` 页面、`Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate` 注入 `lib/slash-skills.js`；宿主每 2 秒重新探一次，Codex 重启或整页重载后自动补装。
+- 开关状态是标记文件，不是进程存活：`~/.config/magpie/codex-toolbox-slash/` 下 `enabled`（开）、`disabled`（关）、`refresh`（重装一次）。宿主读标记、写 `status.json`（`state: running|disabled|waiting`）与 `slash-host.log`。开 = 写 enabled + refresh；关 = 写 disabled，若宿主不在跑先拉起来，**等 `status.json` 出现本次时间戳之后的 `disabled`（宿主已执行 `uninstall` 并还原 `Array.prototype.filter`）再杀进程**，超时 6 秒。宿主起不来（缺脚本、启动失败）时开关回弹为关，原因显示在面板错误行。
+- 面板上的 `Codex 斜杠技能` 开关是 `GET /api/host/slash?token=…`，与另外两个宿主开关同一套 busy / token / 回 HTML 规则；`/api/state` 与 `/api/hosts/state` 同时给出 `slash` 状态。
+- 载荷的全局键是 `__codexToolboxSlash`，与 SkillBox 的 `__codexSlashSkills` 不同：两个宿主同时运行时各包一层 filter、按 id 去重，不会出现重复项（实测同页并存，菜单共 154 项）。
+- **首次开启需要完全退出并重启 Codex**（与注入相同：9229 CDP 只在 Codex 启动时按环境变量打开）。重启后菜单立即出现；此后开关不需要再重启。
+- `hosts/slash/slash-host.ps1` 必须保留 UTF-8 BOM：Windows PowerShell 5.1 会把无 BOM 文件按 ANSI 读，中文注释直接解析失败（实测 `Unexpected token '}'`）。
+- 依赖客户端内部形状：查询键 `["skills", …]` 的 `skills/list` 数据与 `composerController.insertSkillMentionAtSelection`。Codex 升级改名后菜单项会静默消失（宿主日志仍只有 injected/refreshed），此时对照 `compat-resolver-deepening` 里的形状抓取重新确认。
+
 ## 开
 
 - 备份 `~/.codex/config.toml` → `config.toml.codex-toolbox.bak`；首次开启在用户配置目录生成自签 leaf 证书并加入当前用户根证书
@@ -99,7 +111,7 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 - 兼容服务由 **magpie** 用自己的 bun 起子进程（`magpie-bun.exe "…/lib/compat-daemon.mjs"`），不是计划任务。关闭时会按端口占用者的命令行精确杀掉它；但 magpie 会立刻重新拉起（新 pid），这属于 magpie 的服务生命周期，**不算关闭失败**——所以关掉后 8000 仍可能被占，属正常。判据只看「同一个 pid 是否仍占端口」。
 - 打开与关闭都是 `<a>` 导航：服务端在 busy 或 token 不对时也返回渲染好的页面（原因写进页面错误行），不再把 `{"error":"busy",…}` 这类 JSON 当正文显示。
 - `config.toml` 按 state.json 里保存的原值还原插件管理的字段。判定「是否仍处于注入态」用本插件专属的 `chatgpt_base_url`（`https://localhost:8000/backend-api/`）作签名——只看 `model_provider`/`openai_base_url` 会把 magpie 自己写的同名配置误判成还没关。
-- 「不要回裸 JSON」的补丁同时覆盖 `/api/inject`、`/api/host/skin`、`/api/host/dashboard`；带 `Accept: application/json` 的调用仍拿 JSON。
+- 「不要回裸 JSON」的补丁同时覆盖 `/api/inject`、`/api/host/skin`、`/api/host/dashboard`、`/api/host/slash`；带 `Accept: application/json` 的调用仍拿 JSON。
 - 备份文件保留作手动逃生
 
 **关完需要重启 Codex**：`config.toml` 和环境变量只在进程启动时生效，重启前 Codex 仍在用旧配置。
