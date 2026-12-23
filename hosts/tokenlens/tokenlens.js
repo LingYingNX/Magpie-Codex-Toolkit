@@ -58,7 +58,7 @@
   const codexPlusUsageStatusLineId = "codex-plus-throughput-statusline";
   const codexPlusUsagePopoverId = "codex-plus-throughput-popover";
   const codexPlusUsageStyleId = "codex-plus-throughput-statusline-style";
-  const codexPlusUsageVersion = 52;
+  const codexPlusUsageVersion = 53;
   const codexPlusUsageThemeKey = "tokenlens-theme";
   const codexPlusUsageGlobalApiKey = "__codexDailyTokenUsage";
   const codexPlusUsageDailyLedgerKey = "tokenlens-daily-usage";
@@ -405,6 +405,7 @@
       #${codexPlusUsageStatusLineId}{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;margin:6px 0 0;padding:0 10px;font:inherit;font-size:12px;line-height:17px;color:var(--color-token-text-secondary,rgba(205,205,215,.95));color:color-mix(in srgb,var(--color-token-text-primary,#dfdfdf) 82%,transparent);user-select:none}
       #${codexPlusUsageStatusLineId}[data-hidden="true"]{display:none}
       #${codexPlusUsageStatusLineId}[data-placement="composer-footer"],#${codexPlusUsageStatusLineId}[data-placement="composer-access"]{display:inline-flex;justify-content:flex-start;width:auto;margin:0 0 0 6px;padding:0;vertical-align:middle}
+      #${codexPlusUsageStatusLineId}[data-placement="composer-access"]{flex:0 0 auto;white-space:nowrap;pointer-events:auto}
       [data-codex-plus-throughput-footer-host]{display:flex!important;align-items:center;min-width:0}
       #${codexPlusUsageStatusLineId} .codex-plus-usage-speed{display:inline-flex;align-items:center;gap:5px;box-sizing:border-box;max-width:100%;padding:1px 7px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-variant-numeric:tabular-nums;cursor:pointer;outline:none}
       #${codexPlusUsageStatusLineId} .codex-plus-usage-speed:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
@@ -3104,6 +3105,8 @@
 
   function codexPlusUsageComposerFooterHost(card) {
     if (!card) return null;
+    const permissionButton = codexPlusUsagePermissionButton(card);
+    if (permissionButton) return permissionButton.closest('div[class~="col-span-full"]') || permissionButton.parentElement;
     const marked = card.querySelector("[data-codex-plus-throughput-footer-host]");
     if (marked) return marked;
     // The real composer toolbar row: the flex row that holds both the access
@@ -3119,16 +3122,23 @@
     return [...host.children].find((child) => String(child.className || "").includes("col-start-3")) || null;
   }
 
-  // 「完全访问」那颗按钮挂在一个 pointer-events-none 的绝对定位层里（同层还有一份
-  // visibility:hidden 的占位副本），整簇靠 flex-grow 撑到 ~190px，按钮只占左端 66px。
-  // 直接插在 host 里会落在簇末尾，离文字一百多像素；插进这层才紧贴按钮右缘。
-  function codexPlusUsageAccessLayer(host) {
+  function codexPlusUsagePermissionButton(host) {
     if (!host) return null;
-    const button = [...host.querySelectorAll("button")].find((item) => /完全访问|full access|always allow/i.test(item.textContent || ""));
+    const buttons = [...host.querySelectorAll("button")];
+    const visible = (button) => button.getClientRects().length && getComputedStyle(button).visibility === "visible";
+    return buttons.find((button) => button.dataset.composerNavigationTarget === "permissions" && visible(button))
+      || buttons.find((button) => /完全访问|full access|always allow/i.test(button.textContent || "") && visible(button))
+      || null;
+  }
+
+  // 权限按钮可能位于绝对定位层，也可能位于独立的 flex 内容层。
+  // 两种布局都紧跟实际可见的权限按钮，避免被外层 flex-grow 推到中间。
+  function codexPlusUsageAccessLayer(host) {
+    const button = codexPlusUsagePermissionButton(host);
     const layer = button?.parentElement;
-    if (!layer || layer === host) return null;
+    if (!layer) return null;
     const style = getComputedStyle(layer);
-    if (style.display === "none" || style.position !== "absolute") return null;
+    if (style.display === "none" || (style.position !== "absolute" && !style.display.includes("flex"))) return null;
     return layer;
   }
 
@@ -3136,7 +3146,7 @@
     if (!node?.isConnected) return false;
     if (!host) return node.previousElementSibling === card;
     const accessLayer = codexPlusUsageAccessLayer(host);
-    if (accessLayer) return node.parentElement === accessLayer;
+    if (accessLayer) return node.parentElement === accessLayer && node.previousElementSibling === codexPlusUsagePermissionButton(accessLayer);
     if (node.parentElement !== host) return false;
     const anchor = codexPlusUsageFooterAnchor(host);
     return anchor ? node.nextElementSibling === anchor : node === host.lastElementChild;
@@ -3165,7 +3175,7 @@
     node.dataset.placement = footerHost ? (accessLayer ? "composer-access" : "composer-footer") : "below-composer";
     if (accessLayer) {
       // 贴进按钮所在层：紧跟「完全访问」右缘，不会因为簇的 flex-grow 被推到中间。
-      accessLayer.appendChild(node);
+      codexPlusUsagePermissionButton(accessLayer).insertAdjacentElement("afterend", node);
     } else if (footerHost) {
       // Slot it between the access cluster (col-start-1) and the model cluster
       // (col-start-3) so the readout sits to the right of 完全访问, not at the bottom.

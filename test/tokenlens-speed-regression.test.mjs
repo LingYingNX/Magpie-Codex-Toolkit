@@ -249,9 +249,9 @@ test("chart scale includes older visible spikes and attribution retains unknown 
 
 test("a newly attached TokenLens disposes the previous runtime before installing its sync hook", () => {
   let disposed = 0;
-  const api = loadTokenLens({ version: 51, dispose() { disposed++; } });
+  const api = loadTokenLens({ version: 52, dispose() { disposed++; } });
   assert.equal(disposed, 1);
-  assert.equal(api.version, 52);
+  assert.equal(api.version, 53);
 });
 
 test("standalone host activates the current version over a styled older runtime and skips the matching version", async () => {
@@ -266,13 +266,13 @@ test("standalone host activates the current version over a styled older runtime 
   const queries = [];
   const cdp = { async evaluate(expression) {
     queries.push(expression);
-    if (queries.length === 1) return { runtime: true, version: 51, style: true };
+    if (queries.length === 1) return { runtime: true, version: 52, style: true };
   } };
   assert.equal(await activate(cdp), true);
   assert.match(queries[0], /__codexPlusThroughputStatusLineRuntime\?\.version/);
   assert.equal(queries[1], adapter + "\n" + plugin);
   queries.length = 0;
-  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 52, style: true }; };
+  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 53, style: true }; };
   assert.equal(await activate(cdp), false);
   assert.equal(queries.length, 1);
 });
