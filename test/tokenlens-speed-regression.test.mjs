@@ -13,6 +13,7 @@ function loadTokenLens(previousRuntime) {
     globalThis.testApi = {
       create: codexPlusUsageCreateTurn, event: codexPlusUsageApplyEvent,
       snapshot: codexPlusUsageTurnSnapshot, display: codexPlusUsageDisplaySpeed,
+      visible: codexPlusUsageRecordVisibleOutput, visibleTokens: codexPlusUsageVisibleTokens,
       seed: codexPlusUsageSeedHistoryTurn, state: codexPlusUsageState,
       version: codexPlusUsageVersion, speedText: codexPlusUsageSpeedText,
       speedHint: codexPlusUsageSpeedHint, text: codexPlusUsageText,
@@ -133,14 +134,40 @@ test("missing deltas use labeled completed-turn wall time only when usage covera
   assert.equal(api.snapshot(turn, 11000).speed, null);
 });
 
-test("a newly attached TokenLens 45 disposes the previous runtime before installing its sync hook", () => {
-  let disposed = 0;
-  const api = loadTokenLens({ version: 44, dispose() { disposed++; } });
-  assert.equal(disposed, 1);
-  assert.equal(api.version, 45);
+test("visible output updates live and average speed before usage settles", () => {
+  const api = loadTokenLens();
+  const turn = api.create("visible-thread", "turn-1", 1000);
+  start(api, turn);
+  assert.equal(api.visibleTokens("海边 abcd"), 3);
+  api.visible(turn, "item-1", 50, 2000);
+  api.visible(turn, "item-1", 90, 3000);
+  api.visible(turn, "item-1", 150, 4000);
+  let snapshot = api.snapshot(turn, 4000);
+  assert.equal(snapshot.completed, false);
+  assert.equal(snapshot.speedSource, "visible");
+  assert.equal(snapshot.speed, 50);
+  assert.equal(snapshot.averageSpeed, 50);
+  assert.equal(snapshot.averageSource, "visible");
+  api.visible(turn, "item-1", 150, 8000);
+  assert.equal(api.snapshot(turn, 8000).speed, null);
+  api.visible(turn, "item-1", 450, 9000);
+  assert.equal(api.snapshot(turn, 9000).speed, null, "a batch after a gap starts a new baseline");
+  api.visible(turn, "item-1", 480, 10000);
+  snapshot = api.snapshot(turn, 10000);
+  assert.equal(snapshot.speed, 30);
+  assert.equal(snapshot.averageSpeed, 130 / 3);
+  const next = api.create("visible-thread", "turn-2", 11000);
+  assert.equal(api.snapshot(next, 11000).averageSpeed, 130 / 3);
 });
 
-test("standalone host activates v45 over a styled older runtime and skips the matching version", async () => {
+test("a newly attached TokenLens disposes the previous runtime before installing its sync hook", () => {
+  let disposed = 0;
+  const api = loadTokenLens({ version: 45, dispose() { disposed++; } });
+  assert.equal(disposed, 1);
+  assert.equal(api.version, 46);
+});
+
+test("standalone host activates the current version over a styled older runtime and skips the matching version", async () => {
   const source = fs.readFileSync(new URL("../hosts/tokenlens/standalone/tokenlens-host.mjs", import.meta.url), "utf8");
   const start = source.indexOf("async function activate(cdp)");
   const end = source.indexOf("\nasync function main()", start);
@@ -152,13 +179,13 @@ test("standalone host activates v45 over a styled older runtime and skips the ma
   const queries = [];
   const cdp = { async evaluate(expression) {
     queries.push(expression);
-    if (queries.length === 1) return { runtime: true, version: 44, style: true };
+    if (queries.length === 1) return { runtime: true, version: 45, style: true };
   } };
   assert.equal(await activate(cdp), true);
   assert.match(queries[0], /__codexPlusThroughputStatusLineRuntime\?\.version/);
   assert.equal(queries[1], adapter + "\n" + plugin);
   queries.length = 0;
-  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 45, style: true }; };
+  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 46, style: true }; };
   assert.equal(await activate(cdp), false);
   assert.equal(queries.length, 1);
 });
