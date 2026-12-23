@@ -9,6 +9,7 @@
 
 /* Codex++ external extension: turn token throughput status line. */
 (() => {
+  window.__codexPlusThroughputStatusLineRuntime?.dispose?.();
   const visibleElement = (node) => !!node && ((node.getClientRects?.().length || 0) > 0 || node.offsetWidth > 0 || node.offsetHeight > 0);
   // 宿主「用量状态栏」开关是唯一真值；先按默认值渲染，读回后立即纠正。
   let codexPlusUsageStatusLineEnabled = true;
@@ -42,24 +43,22 @@
   /**
    * 输入框下方吞吐状态栏。
    *
-   * 主指标按自有口径：本轮输出 token 除以扣除首 token 等待与工具执行后的模型窗口。
-   * 平均速度按已结算有效调用的 token 总量除以解码总时长，按 token 与时长加权。
+   * 主指标按逐调用输出量与 renderer 增量时间估算；完整观察到的已完成轮次可用墙钟有效吞吐兜底。
+   * 平均速度按已结算有效调用的 token 总量除以对应增量总时长。
    * 数据来自 Codex app-server 的本地通知，不读取会话正文，也不请求服务商：
    * - 首个非空助手或推理增量为首 token 时间；
-   * - 首个输出 delta 开始解码，工具开始或消息完成时结束解码区间；
-   * - token 用量通知与刚结束的解码区间配对结算，通知延迟不计入时长；
+   * - 记录非空 delta 的首末时间，工具开始或消息完成时结束区间；
+   * - 每次新用量通知结算本次区间，缺失或累计量不匹配时丢弃本次速率样本；
    * - 工具条目开始与完成之间的并集计为工具耗时；
    * - token 用量按线程累计输出增量计入当前轮；
    * - 中途安装时从宿主历史接口回填当前轮并去重。
    *
    * 悬停速度值可查看首 token、工具耗时以及本轮 token 用量。
    */
-  window.__codexPlusThroughputStatusLineRuntime?.dispose?.();
-
   const codexPlusUsageStatusLineId = "codex-plus-throughput-statusline";
   const codexPlusUsagePopoverId = "codex-plus-throughput-popover";
   const codexPlusUsageStyleId = "codex-plus-throughput-statusline-style";
-  const codexPlusUsageVersion = 44;
+  const codexPlusUsageVersion = 45;
   const codexPlusUsageThemeKey = "tokenlens-theme";
   const codexPlusUsageGlobalApiKey = "__codexDailyTokenUsage";
   const codexPlusUsageDailyLedgerKey = "tokenlens-daily-usage";
@@ -85,8 +84,8 @@
   const codexPlusUsageMaxChartBars = 200;
   const codexPlusUsageChartAxisWindow = 20;
   const codexPlusUsagePopoverHideMs = 120;
-  // 模型真实峰值约 400 tok/s，仪表盘满偏刻度按此对齐。
-  const codexPlusUsageSpeedPeak = 400;
+  // 仅用于仪表盘指针满偏刻度，数值显示不受该刻度限制。
+  const codexPlusUsageMeterScale = 400;
   // 用量通常按整次调用回传；短于此门槛的样本多是批量推送，不是持续解码速度。
   const codexPlusUsageSpeedWindowMs = 3000;
   const codexPlusUsageSpeedMinimumDecodeMs = 1000;
@@ -253,7 +252,10 @@
           turnCalls: "本轮调用：",
           totalCalls: "总次数",
           averageSpeed: "平均速度",
-          averageSpeedHint: "整段对话已结算调用的 token 加权平均（本次打开后）",
+          averageSpeedHint: "本次打开后有效调用的输出量 / 增量时间估算，非服务端解码测速",
+          speedHint: "按实时输出增量时间估算，缺少有效逐调用时间样本时显示 --",
+          wallSpeedHint: "整轮有效吞吐估算：本轮输出量 / 本轮墙钟时间，含等待和工具耗时",
+          wallSpeedLabel: "整轮",
         },
         calls: (value) => value + "次",
         rounds: (value) => value + "轮",
@@ -330,7 +332,10 @@
         turnCalls: "Calls this turn: ",
         totalCalls: "Total calls",
         averageSpeed: "avg speed",
-        averageSpeedHint: "Token-weighted average across this conversation since page load",
+        averageSpeedHint: "Estimated from output tokens / streamed delta time since page load",
+        speedHint: "Estimated from streamed delta timing; -- when call timing is unavailable",
+        wallSpeedHint: "Effective turn throughput: output tokens / turn wall time, including waits and tools",
+        wallSpeedLabel: "turn",
       },
       calls: (value) => value + (value === 1 ? " call" : " calls"),
       rounds: (value) => value + (value === 1 ? " turn" : " turns"),
@@ -632,6 +637,7 @@
   }
 
   function codexPlusUsageNumber(value) {
+    if (value == null || value === "") return null;
     const number = Number(value);
     return Number.isFinite(number) && number >= 0 ? number : null;
   }
@@ -886,9 +892,14 @@
       contextWindow: null,
       firstTokenAt: null,
       decodeStartedAt: null,
+      lastDeltaAt: null,
+      toolBoundaryPending: false,
+      timingAmbiguous: false,
       decodeMs: 0,
       pendingDecodeMs: 0,
-      pendingOutput: 0,
+      timingBoundaryKnown: false,
+      latestTimingValid: false,
+      usageCoverageComplete: false,
       settledCalls: [],
       activeSkills: [],
       historySeeded: false,
@@ -906,11 +917,11 @@
 
   function codexPlusUsageFlushDecode(turn, at) {
     if (!turn || turn.decodeStartedAt == null) return;
-    const duration = Math.max(0, at - turn.decodeStartedAt);
+    const duration = Math.max(0, Math.min(at, turn.lastDeltaAt ?? at) - turn.decodeStartedAt);
     turn.decodeMs += duration;
     turn.pendingDecodeMs += duration;
     turn.decodeStartedAt = null;
-    codexPlusUsageSettleCall(turn, at);
+    turn.lastDeltaAt = null;
   }
 
   // 平均速度按整段对话统计，样本跨轮次累积在线程上；刷新页面后从零开始。
@@ -937,18 +948,25 @@
     return calls?.length ? calls : (turn?.settledCalls ?? []);
   }
 
-  // 输出 token 与它的解码时长要成对结算；用量通知晚于调用结束也不会拉低分母。
-  function codexPlusUsageSettleCall(turn, at) {
-    if (!turn || !(turn.pendingDecodeMs > 0) || !(turn.pendingOutput > 0)) return;
-    const call = { output: turn.pendingOutput, decodeMs: turn.pendingDecodeMs };
-    if (Number.isFinite(at)) call.observedAt = at;
+  // 只配对本次用量边界内的 delta 时间；没有时间的调用不能借用下一次的分母。
+  function codexPlusUsageSettleCall(turn, output, at) {
+    codexPlusUsageFlushDecode(turn, at);
+    const decodeMs = turn.pendingDecodeMs;
+    const paired = turn.timingBoundaryKnown && !turn.timingAmbiguous
+      && output >= codexPlusUsageSpeedMinimumOutputTokens
+      && decodeMs >= codexPlusUsageSpeedMinimumDecodeMs;
+    turn.pendingDecodeMs = 0;
+    turn.toolBoundaryPending = false;
+    turn.timingAmbiguous = false;
+    turn.timingBoundaryKnown = true;
+    turn.latestTimingValid = paired;
+    if (!paired) return;
+    const call = { output, decodeMs, observedAt: at };
     turn.settledCalls.push(call);
     codexPlusUsageRememberThreadCall(turn, call);
     if (turn.settledCalls.length > codexPlusUsageMaxLiveSamples) {
       turn.settledCalls.splice(0, turn.settledCalls.length - codexPlusUsageMaxLiveSamples);
     }
-    turn.pendingDecodeMs = 0;
-    turn.pendingOutput = 0;
   }
 
   function codexPlusUsageCloseActiveTools(turn, at) {
@@ -1014,12 +1032,21 @@
     const data = codexPlusUsageEventData(payload);
     turn.lastEventAt = at;
 
+    if (method === "turn/started") {
+      turn.timingBoundaryKnown = true;
+      turn.observedFromStart = true;
+      turn.usageCoverageComplete = true;
+      return turn;
+    }
+
     if (method === "item/agentMessage/delta"
         || method === "item/reasoning/textDelta"
         || method === "item/reasoning/summaryTextDelta") {
       if (typeof data.delta === "string" && data.delta.length > 0) {
+        if (turn.toolBoundaryPending) turn.timingAmbiguous = true;
         if (turn.firstTokenAt == null) turn.firstTokenAt = at;
         if (turn.decodeStartedAt == null) turn.decodeStartedAt = at;
+        turn.lastDeltaAt = at;
       }
       return turn;
     }
@@ -1035,6 +1062,8 @@
         label: [codexPlusUsageToolLabel("hook", "Hook"), hookName, hookHandler].filter(Boolean).join(" · "),
       };
       if (method === "hook/started") {
+        codexPlusUsageFlushDecode(turn, at);
+        if (turn.pendingDecodeMs > 0) turn.toolBoundaryPending = true;
         if (!turn.activeTools.has(id)) turn.activeTools.set(id, { ...kind, startedAt: at });
       } else {
         const active = turn.activeTools.get(id);
@@ -1059,6 +1088,7 @@
       const item = data.item;
       if (item?.id && codexPlusUsageIsToolItem(item.type)) {
         codexPlusUsageFlushDecode(turn, at);
+        if (turn.pendingDecodeMs > 0) turn.toolBoundaryPending = true;
         if (!turn.activeTools.has(item.id)) {
           const kind = codexPlusUsageAttributedToolKind(turn, item);
           turn.activeTools.set(item.id, { ...kind, startedAt: at });
@@ -1116,10 +1146,10 @@
         return turn;
       }
       const samples = [
-        ["inputTokens", "totalInputSeen", current.input, previous.input],
-        ["cachedInputTokens", "totalCachedInputSeen", current.cached, previous.cached],
-        ["outputTokens", "totalOutputSeen", current.output, previous.output],
-        ["totalTokens", "totalTokenSeen", current.total, previous.total],
+        ["inputTokens", "totalInputSeen", current.input, previous.input, "input"],
+        ["cachedInputTokens", "totalCachedInputSeen", current.cached, previous.cached, "cached"],
+        ["outputTokens", "totalOutputSeen", current.output, previous.output, "output"],
+        ["totalTokens", "totalTokenSeen", current.total, previous.total, "total"],
       ];
       const duplicateHistory = turn.skipMatchingUsage
         && codexPlusUsageSameTotals(previous, turn.lastHistorySample);
@@ -1130,12 +1160,14 @@
         if (current.total != null) turn.appliedTotals?.add(current.total);
         turn.skipMatchingUsage = false;
         turn.lastHistorySample = null;
+        codexPlusUsageSettleCall(turn, null, at);
         return turn;
       }
+      const cumulativeReset = samples.some(([, seenField, value]) => turn[seenField] != null && value < turn[seenField]);
       let changed = false;
       let outputDelta = 0;
       const deltas = { input: 0, cached: 0, output: 0, total: 0 };
-      for (const [field, seenField, current, lastValue] of samples) {
+      for (const [field, seenField, current, lastValue, key] of samples) {
         if (current == null) continue;
         if (turn[seenField] == null || current < turn[seenField]) {
           turn[seenField] = Math.max(0, current - lastValue);
@@ -1143,7 +1175,7 @@
         const delta = Math.max(0, current - turn[seenField]);
         if (delta > 0) {
           turn[field] += delta;
-          deltas[field] += delta;
+          deltas[key] += delta;
           if (field === "outputTokens") outputDelta = delta;
           changed = true;
         }
@@ -1161,11 +1193,11 @@
         );
         const lastCallTokens = previous.total > 0 ? previous.total : outputDelta;
         if (lastCallTokens > 0) turn.lastCallTokens = lastCallTokens;
-        const output = previous.output > 0 ? previous.output : outputDelta;
-        if (output > 0) {
-          turn.pendingOutput += output;
-          codexPlusUsageSettleCall(turn, at);
-        }
+        // last 必须描述同一个调用；累计跳变或缺失 last 时不能用整个增量当单次输出。
+        const completeCall = usage.last && !cumulativeReset && codexPlusUsageSameTotals(previous, deltas);
+        if (!completeCall) turn.usageCoverageComplete = false;
+        const pairedOutput = completeCall ? outputDelta : null;
+        codexPlusUsageSettleCall(turn, pairedOutput, at);
       }
       turn.skipMatchingUsage = false;
       turn.lastHistorySample = null;
@@ -1199,8 +1231,7 @@
           || duration < codexPlusUsageSpeedMinimumDecodeMs) {
         continue;
       }
-      const rate = codexPlusUsageDecodeSpeed(tokens, duration);
-      if (rate == null || rate > codexPlusUsageSpeedPeak) continue;
+      if (codexPlusUsageDecodeSpeed(tokens, duration) == null) continue;
       valid.push({
         output: tokens,
         decodeMs: duration,
@@ -1226,42 +1257,22 @@
     return codexPlusUsageDecodeSpeed(output, decodeMs);
   }
 
-  // 主指标优先使用逐调用解码窗口；整轮墙钟只在历史数据缺少调用时间轴时兜底。
+  // 历史只有 token 结算时间，缺少可信的调用开始/结束时间，不能据此计算生成速度。
   function codexPlusUsageModelWindowSpeed(turn, now) {
-    if (!turn) return null;
-    const end = turn.completedAt ?? (Number.isFinite(now) ? now : Date.now());
-    const settledCalls = Array.isArray(turn.settledCalls) ? turn.settledCalls : [];
-    if (settledCalls.length) {
-      const settled = codexPlusUsageSettledSpeed(
-        settledCalls,
-        end,
-        codexPlusUsageSpeedWindowMs,
-      );
-      return settled == null ? null : Math.min(settled, codexPlusUsageSpeedPeak);
-    }
-    const wallMs = Math.max(0, end - turn.startedAt);
-    const ttftMs = turn.firstTokenAt == null
-      ? 0
-      : codexPlusUsageClamp(turn.firstTokenAt - turn.startedAt, 0, wallMs);
-    // 进行中的工具也要扣掉，否则工具跑多久速度就掉多久。
-    const intervals = turn.toolIntervals.slice();
-    for (const tool of turn.activeTools?.values?.() ?? []) {
-      if (Number.isFinite(tool?.startedAt)) intervals.push([tool.startedAt, end]);
-    }
-    const toolMs = codexPlusUsageMergedDuration(intervals);
-    const windowMs = Math.max(0, wallMs - ttftMs - Math.min(toolMs, wallMs - ttftMs));
-    const outputTokens = codexPlusUsageNumber(turn.outputTokens);
-    if (outputTokens < codexPlusUsageSpeedMinimumOutputTokens) return null;
-    const windowSpeed = windowMs >= codexPlusUsageSpeedMinimumDecodeMs
-      ? codexPlusUsageDecodeSpeed(outputTokens, windowMs)
-      : null;
-    // shortcut: 历史回填或工具覆盖整个窗口时用墙钟近似，宿主恢复 decode 事件后应优先走逐调用窗口。
-    const speed = windowSpeed
-      ?? (wallMs >= codexPlusUsageSpeedMinimumDecodeMs
-        ? codexPlusUsageDecodeSpeed(outputTokens, wallMs)
-        : null);
-    // 统计窗口刚跨过一个工具时可能只剩几毫秒；真实峰值约 400 tok/s，超出即视为分母失真。
-    return speed == null ? null : Math.min(speed, codexPlusUsageSpeedPeak);
+    if (!turn?.latestTimingValid) return null;
+    return codexPlusUsageSettledSpeed(
+      turn.settledCalls,
+      turn.completedAt ?? now,
+      codexPlusUsageSpeedWindowMs,
+    );
+  }
+
+  function codexPlusUsageWallSpeed(turn) {
+    if (!turn.observedFromStart || turn.historySeeded || !turn.usageCoverageComplete
+        || !turn.usageSamples || turn.completedAt == null || turn.status !== "completed" || turn.pendingDecodeMs > 0) return null;
+    const wallMs = turn.completedAt - turn.startedAt;
+    if (wallMs < codexPlusUsageSpeedMinimumDecodeMs || turn.outputTokens < codexPlusUsageSpeedMinimumOutputTokens) return null;
+    return codexPlusUsageDecodeSpeed(turn.outputTokens, wallMs);
   }
 
   function codexPlusUsageNeedsHistoryRefresh(turn) {
@@ -1278,6 +1289,19 @@
   function codexPlusUsageFormatSpeed(value) {
     const clamped = Math.max(0, Number(value) || 0);
     return clamped >= 10 ? String(Math.round(clamped)) : String(Math.round(clamped * 10) / 10);
+  }
+
+  function codexPlusUsageDisplaySpeed(value) {
+    return value == null ? "--" : `≈${codexPlusUsageFormatSpeed(value)}`;
+  }
+
+  function codexPlusUsageSpeedText(snapshot, text) {
+    const speed = text.speed(codexPlusUsageDisplaySpeed(snapshot?.speed));
+    return snapshot?.speedSource === "wall" ? `${speed} · ${text.labels.wallSpeedLabel}` : speed;
+  }
+
+  function codexPlusUsageSpeedHint(snapshot, text) {
+    return snapshot?.speedSource === "wall" ? text.labels.wallSpeedHint : text.labels.speedHint;
   }
 
   function codexPlusUsageContextSnapshot(turn, liveContext) {
@@ -1331,7 +1355,7 @@
     const end = turn.completedAt ?? at;
     const turnMs = Math.max(0, end - turn.startedAt);
     let decodeMs = turn.decodeMs;
-    if (turn.decodeStartedAt != null) decodeMs += Math.max(0, end - turn.decodeStartedAt);
+    if (turn.decodeStartedAt != null) decodeMs += Math.max(0, Math.min(end, turn.lastDeltaAt ?? end) - turn.decodeStartedAt);
     const intervals = turn.toolIntervals.slice();
     for (const tool of turn.activeTools.values()) {
       if (Number.isFinite(tool?.startedAt)) intervals.push([tool.startedAt, end]);
@@ -1388,8 +1412,11 @@
       turn,
       codexPlusUsageState.liveContextByThread.get(turn.threadId),
     );
+    const decodeSpeed = codexPlusUsageModelWindowSpeed(turn, end);
+    const wallSpeed = decodeSpeed == null ? codexPlusUsageWallSpeed(turn) : null;
     return {
-      speed: codexPlusUsageModelWindowSpeed(turn, end),
+      speed: decodeSpeed ?? wallSpeed,
+      speedSource: decodeSpeed != null ? "delta" : wallSpeed != null ? "wall" : null,
       averageSpeed: codexPlusUsageAverageSpeed(codexPlusUsageThreadSettledCalls(turn)),
       ttftMs,
       decodeMs,
@@ -1501,6 +1528,14 @@
     turn.totalOutputSeen = null;
     turn.totalTokenSeen = null;
     turn.historySeeded = true;
+    turn.usageCoverageComplete = false;
+    turn.timingBoundaryKnown = false;
+    turn.latestTimingValid = false;
+    turn.pendingDecodeMs = 0;
+    turn.toolBoundaryPending = false;
+    turn.timingAmbiguous = false;
+    turn.decodeStartedAt = null;
+    turn.lastDeltaAt = null;
     turn.lastHistorySample = { ...attempts[attempts.length - 1] };
     turn.skipMatchingUsage = true;
     const latest = attempts[attempts.length - 1];
@@ -2937,13 +2972,13 @@
     const turnId = codexPlusUsageEventTurnId(data);
     const previous = codexPlusUsageState.turns.get(threadId);
     if (!codexPlusUsageAcceptsTurnEvent(previous, method, turnId)) return;
+    if (method === "turn/started" && turnId && previous?.turnId === turnId && previous.observedFromStart) return;
     const startedAt = method === "turn/started"
       ? (codexPlusUsageNumber(data.turn?.startedAt) || 0) * 1000
       : Date.now();
     let turn = method === "turn/started"
       ? codexPlusUsageTurnFor(threadId, turnId, startedAt || Date.now(), true)
       : codexPlusUsageTurnFor(threadId, turnId, startedAt);
-    if (method === "turn/started") turn.observedFromStart = true;
     turn = codexPlusUsageApplyEvent(turn, method, data, Date.now());
     codexPlusUsageRememberTurn(turn);
     if (method === "turn/completed" && codexPlusUsageNeedsHistoryRefresh(turn)) {
@@ -3664,13 +3699,12 @@
     if (!parts) return;
     const text = codexPlusUsageText();
     const unavailable = text.unavailable;
-    const value = snapshot?.speed == null
-      ? text.speed(unavailable)
-      : text.speed(Math.max(0, Math.round(snapshot.speed)));
+    const value = codexPlusUsageSpeedText(snapshot, text);
     parts.value.textContent = value;
+    parts.value.title = codexPlusUsageSpeedHint(snapshot, text);
     parts.averageValue.textContent = snapshot?.averageSpeed == null
       ? unavailable
-      : codexPlusUsageFormatSpeed(snapshot.averageSpeed);
+      : codexPlusUsageDisplaySpeed(snapshot.averageSpeed);
     parts.averageValue.title = text.labels?.averageSpeedHint || "";
     const context = codexPlusUsageContextSnapshot(
       codexPlusUsageState.turns.get(codexPlusUsageState.threadId),
@@ -3898,6 +3932,7 @@
     return [
       speed,
       snapshot.averageSpeed,
+      snapshot.speedSource,
       snapshot.turnMs,
       context.percent,
       context.window,
@@ -3936,7 +3971,7 @@
     if (!node?.isConnected) return;
     const parts = codexPlusUsageState.parts || codexPlusUsageBuild(node);
     const text = codexPlusUsageText();
-    const speed = snapshot?.speed == null ? "--" : codexPlusUsageFormatSpeed(snapshot.speed);
+    const speed = codexPlusUsageSpeedText(snapshot, text);
     const consumption = codexPlusUsageSelectedConsumption(snapshot);
     const hitRate = codexPlusUsageFormatPercent(consumption.usage?.hitRate);
     const context = codexPlusUsageContextSnapshot(
@@ -3946,12 +3981,13 @@
     const fingerprint = codexPlusUsageRenderFingerprint(snapshot, context);
     if (fingerprint !== codexPlusUsageState.lastFingerprint) {
       codexPlusUsageState.lastFingerprint = fingerprint;
-      parts.speed.value.textContent = text.speed(speed);
+      parts.speed.value.textContent = speed;
+      parts.speed.item.title = codexPlusUsageSpeedHint(snapshot, text);
       parts.speed.hitRateValue.textContent = hitRate;
-      const needleRatio = codexPlusUsageClamp((snapshot?.speed || 0) / codexPlusUsageSpeedPeak, 0, 1);
+      const needleRatio = codexPlusUsageClamp((snapshot?.speed || 0) / codexPlusUsageMeterScale, 0, 1);
       parts.speed.needle.style.transform = `rotate(${-75 + needleRatio * 150}deg)`;
       node.dataset.state = snapshot?.completed ? "completed" : "running";
-      node.setAttribute("aria-label", `${text.aria}：${text.speed(speed)}，${text.labels.hitRate} ${hitRate}`);
+      node.setAttribute("aria-label", `${text.aria}：${speed}，${text.labels.hitRate} ${hitRate}`);
       codexPlusUsageUpdatePopover(snapshot);
     }
     if (!codexPlusUsageState.popover?.hidden) codexPlusUsagePositionPopover();

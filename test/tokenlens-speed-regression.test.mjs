@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import test from "node:test";
+
+// Execute the production closure up to its DOM installation, exposing only the functions under test.
+function loadTokenLens(previousRuntime) {
+  const source = fs.readFileSync(new URL("../hosts/tokenlens/tokenlens.js", import.meta.url), "utf8");
+  const install = source.indexOf("\n  codexPlusUsageInstallStyle();");
+  assert.ok(install > 0);
+  const context = vm.createContext({ window: { __codexPlusThroughputStatusLineRuntime: previousRuntime }, document: { documentElement: { lang: "zh" } } });
+  vm.runInContext(source.slice(0, install) + `
+    globalThis.testApi = {
+      create: codexPlusUsageCreateTurn, event: codexPlusUsageApplyEvent,
+      snapshot: codexPlusUsageTurnSnapshot, display: codexPlusUsageDisplaySpeed,
+      seed: codexPlusUsageSeedHistoryTurn, state: codexPlusUsageState,
+      version: codexPlusUsageVersion, speedText: codexPlusUsageSpeedText,
+      speedHint: codexPlusUsageSpeedHint, text: codexPlusUsageText,
+    };
+  })();`, context);
+  return context.testApi;
+}
+
+const usage = (output, input = 100) => ({ inputTokens: input, outputTokens: output, cachedInputTokens: 0, totalTokens: output + input });
+function notify(api, turn, at, output, cumulativeOutput, input = 100, cumulativeInput = 100) {
+  api.event(turn, "thread/tokenUsage/updated", { tokenUsage: { last: usage(output, input), total: usage(cumulativeOutput, cumulativeInput) } }, at);
+}
+function delta(api, turn, at) {
+  api.event(turn, "item/agentMessage/delta", { delta: "output" }, at);
+}
+function start(api, turn) {
+  api.event(turn, "turn/started", {}, 1000);
+}
+
+test("valid >400 estimates are displayed uncapped and usage notification delay is excluded", () => {
+  const api = loadTokenLens();
+  const turn = api.create("thread-a", "turn-1", 1000);
+  start(api, turn);
+  delta(api, turn, 2000);
+  delta(api, turn, 4000);
+  api.event(turn, "item/completed", { item: { type: "agentMessage" } }, 5000);
+  notify(api, turn, 8000, 1200, 1200);
+  const snapshot = api.snapshot(turn, 9000);
+  assert.equal(snapshot.speed, 600);
+  assert.equal(snapshot.averageSpeed, 600);
+  assert.equal(api.display(snapshot.speed), "≈600");
+  assert.equal(snapshot.decodeMs, 2000);
+});
+
+test("missing and batched delta timing cannot borrow another call's denominator or report 400", () => {
+  const api = loadTokenLens();
+  const turn = api.create("thread-b", "turn-2", 1000);
+  start(api, turn);
+  notify(api, turn, 2000, 1500, 1500);
+  assert.equal(api.display(api.snapshot(turn, 2000).speed), "--");
+  delta(api, turn, 3000);
+  delta(api, turn, 5000);
+  notify(api, turn, 7000, 200, 1700, 100, 200);
+  assert.equal(api.snapshot(turn, 7000).speed, 100);
+  delta(api, turn, 8000);
+  notify(api, turn, 8001, 1800, 3500, 100, 300);
+  assert.equal(api.snapshot(turn, 8001).speed, null);
+  assert.equal(api.snapshot(turn, 8001).averageSpeed, 100);
+  assert.equal(turn.settledCalls.length, 1);
+});
+
+test("cumulative jump, missing last, duplicate, and history-only samples cannot inflate measured call speed", () => {
+  const api = loadTokenLens();
+  const turn = api.create("thread-c", "turn-3", 1000);
+  start(api, turn);
+  notify(api, turn, 2000, 100, 100);
+  delta(api, turn, 3000);
+  delta(api, turn, 5000);
+  notify(api, turn, 6000, 100, 900, 100, 300);
+  assert.equal(api.snapshot(turn, 6000).speed, null);
+  delta(api, turn, 7000);
+  delta(api, turn, 9000);
+  notify(api, turn, 9500, 100, 900, 100, 300); // Replay: preserve current candidate.
+  notify(api, turn, 10000, 200, 1100, 100, 400);
+  assert.equal(api.snapshot(turn, 10000).speed, 100);
+  delta(api, turn, 11000);
+  delta(api, turn, 13000);
+  api.event(turn, "thread/tokenUsage/updated", { tokenUsage: { total: usage(1400, 500) } }, 14000);
+  assert.equal(api.snapshot(turn, 14000).speed, null);
+  const historyTurn = api.create("thread-d", "turn-4", 1000);
+  historyTurn.outputTokens = 50000;
+  historyTurn.completedAt = 2000;
+  assert.equal(api.display(api.snapshot(historyTurn, 2000).speed), "--");
+});
+
+test("tool execution and message completion delay do not inflate or shrink delta duration; average is duration weighted", () => {
+  const api = loadTokenLens();
+  const turn = api.create("thread-e", "turn-5", 1000);
+  start(api, turn);
+  delta(api, turn, 2000);
+  delta(api, turn, 4000);
+  api.event(turn, "item/started", { item: { type: "commandExecution", id: "tool" } }, 7000);
+  notify(api, turn, 9000, 200, 200);
+  api.event(turn, "item/completed", { item: { type: "commandExecution", id: "tool" } }, 15000);
+  delta(api, turn, 16000);
+  delta(api, turn, 20000);
+  notify(api, turn, 21000, 1200, 1400, 100, 200);
+  const snapshot = api.snapshot(turn, 21000);
+  assert.equal(snapshot.speed, 300);
+  assert.equal(snapshot.averageSpeed, 1400 / 6);
+  assert.equal(snapshot.decodeMs, 6000);
+  assert.equal(snapshot.toolMs, 8000);
+});
+
+test("missing deltas use labeled completed-turn wall time only when usage coverage is complete", () => {
+  const api = loadTokenLens();
+  const turn = api.create("thread-wall", "turn-wall", 1000);
+  start(api, turn);
+  notify(api, turn, 4000, 600, 600);
+  assert.equal(api.snapshot(turn, 4000).speed, null);
+  api.event(turn, "item/started", { item: { type: "commandExecution", id: "tool" } }, 5000);
+  api.event(turn, "item/completed", { item: { type: "commandExecution", id: "tool" } }, 9000);
+  notify(api, turn, 10000, 900, 1500, 100, 200);
+  api.event(turn, "turn/completed", { turn: { durationMs: 10000, status: "completed" } }, 11000);
+  const snapshot = api.snapshot(turn, 11000);
+  assert.equal(snapshot.speed, 150);
+  assert.equal(snapshot.speedSource, "wall");
+  assert.match(api.speedText(snapshot, api.text()), /≈150 tok\/s · 整轮/);
+  assert.match(api.speedHint(snapshot, api.text()), /含等待和工具耗时/);
+  assert.equal(snapshot.averageSpeed, null);
+  turn.historySeeded = true;
+  assert.equal(api.snapshot(turn, 11000).speed, null);
+  turn.historySeeded = false;
+  turn.observedFromStart = false;
+  assert.equal(api.snapshot(turn, 11000).speed, null);
+  turn.observedFromStart = true;
+  turn.usageCoverageComplete = false;
+  assert.equal(api.snapshot(turn, 11000).speed, null);
+});
+
+test("a newly attached TokenLens 45 disposes the previous runtime before installing its sync hook", () => {
+  let disposed = 0;
+  const api = loadTokenLens({ version: 44, dispose() { disposed++; } });
+  assert.equal(disposed, 1);
+  assert.equal(api.version, 45);
+});
+
+test("standalone host activates v45 over a styled older runtime and skips the matching version", async () => {
+  const source = fs.readFileSync(new URL("../hosts/tokenlens/standalone/tokenlens-host.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("async function activate(cdp)");
+  const end = source.indexOf("\nasync function main()", start);
+  assert.ok(start >= 0 && end > start);
+  const plugin = fs.readFileSync(new URL("../hosts/tokenlens/tokenlens.js", import.meta.url), "utf8");
+  const adapter = fs.readFileSync(new URL("../hosts/tokenlens/standalone/tokenlens-host-adapter.js", import.meta.url), "utf8");
+  const sandbox = vm.createContext({ readFile: async (file) => file === "plugin" ? plugin : adapter, pluginPath: "plugin", adapterPath: "adapter", log() {} });
+  const activate = vm.runInContext(source.slice(start, end) + "\nactivate", sandbox);
+  const queries = [];
+  const cdp = { async evaluate(expression) {
+    queries.push(expression);
+    if (queries.length === 1) return { runtime: true, version: 44, style: true };
+  } };
+  assert.equal(await activate(cdp), true);
+  assert.match(queries[0], /__codexPlusThroughputStatusLineRuntime\?\.version/);
+  assert.equal(queries[1], adapter + "\n" + plugin);
+  queries.length = 0;
+  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 45, style: true }; };
+  assert.equal(await activate(cdp), false);
+  assert.equal(queries.length, 1);
+});
+
+test("late usage spanning a tool boundary and the next call cannot pair with both calls' deltas", () => {
+  const api = loadTokenLens();
+  const turn = api.create("thread-late", "turn-late", 1000);
+  start(api, turn);
+  delta(api, turn, 2000);
+  delta(api, turn, 4000);
+  api.event(turn, "item/started", { item: { type: "commandExecution", id: "tool" } }, 5000);
+  api.event(turn, "item/completed", { item: { type: "commandExecution", id: "tool" } }, 7000);
+  delta(api, turn, 8000);
+  delta(api, turn, 10000);
+  notify(api, turn, 12000, 1000, 1000);
+  assert.equal(api.snapshot(turn, 12000).speed, null);
+  assert.equal(turn.settledCalls.length, 0);
+});

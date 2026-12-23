@@ -91,7 +91,11 @@ test("switch state persists and reconcile respawns a desired-on host, killing or
   assert.equal(before.dashboard.running, false);
 
   const after = second.reconcile();
-  assert.deepEqual(patterns.sort(), ["skin-host[.]ps1", "tokenlens-host[.]mjs"]);
+  assert.equal(patterns.length, 2);
+  assert.ok(patterns.some((p) => new RegExp(p, "i").test(
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(root, "skin", "skin-host.ps1")}" -Watch`)));
+  assert.ok(patterns.some((p) => new RegExp(p, "i").test(
+    `node.exe "${path.join(root, "dash", "standalone", "tokenlens-host.mjs")}"`)));
   assert.equal(after.dashboard.running, true);
   assert.equal(spawned.length, 1);
 });

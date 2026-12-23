@@ -379,6 +379,17 @@ test("virtual login keeps the API key and restores exactly on disable", () => {
   } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
 });
 
+test("existing ChatGPT login without API key is restored byte-for-byte", () => {
+  const original = '{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fixture","account_id":"real"}}\r\n';
+  const f = authFixture(original);
+  try {
+    enableVirtualAuth(f.location);
+    assert.equal(virtualAuthStatus(f.location).active, true);
+    disableVirtualAuth(f.location);
+    assert.equal(fs.readFileSync(f.authFile, "utf8"), original);
+  } finally { fs.rmSync(f.dir, { recursive: true, force: true }); }
+});
+
 test("malformed auth.json aborts without overwriting", () => {
   const broken = "{ broken json";
   const f = authFixture(broken);

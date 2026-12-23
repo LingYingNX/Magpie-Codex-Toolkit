@@ -1,6 +1,6 @@
 # codex工具箱
 
-magpie 侧栏插件。面板从上往下四个开关：**注入**、**皮肤**、**任务仪表盘**、**Codex 斜杠技能**，每个开关一行说明，无页面脚本、无设计台。注入走 `config.toml` 局部补丁 + 9229 CDP 接管；皮肤、任务仪表盘、斜杠技能是各自的后台宿主，由插件服务统一托管（`lib/hosts.mjs` / `lib/slash-host.mjs`）。
+magpie 侧栏插件。面板从上往下四个开关：**注入**、**皮肤**、**任务仪表盘**、**Codex 斜杠技能**，每个开关一行说明，无页面脚本、无设计台。注入走 `config.toml` 局部补丁 + 9229 CDP 接管；皮肤、任务仪表盘、斜杠技能是各自的后台宿主，由插件服务统一托管（`lib/host-supervisor.mjs`、`lib/hosts.mjs`、`lib/slash-host.mjs`）。
 
 ## 做法
 
@@ -10,7 +10,7 @@ magpie 侧栏插件。面板从上往下四个开关：**注入**、**皮肤**�
 
 2. **Codex++ 式的运行时自动接管**：Codex 26.1120 在本机默认监听 `127.0.0.1:9229` 的 CDP。开关开启后，插件服务轮询该端口，发现 `app://-/index.html` 的 page target 就通过 `Target.attachToTarget` 连接，并用 `Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate` 注入 `lib/unlock.js`：遍历 React fiber 把 auth context 的 `authMethod` 伪装为 `chatgpt`、把组件 `disabled` props 置为 `false`，再用 MutationObserver 持续移除 DOM 上的禁用属性。页面重载会自动重新注入；Codex 晚于开关启动也会被检测到。目标选择只接受 `app://` 页面。
 
-3. **Codex++ 式的虚拟账号 + 本地兼容服务**：`config.toml` 写 `chatgpt_base_url = "https://localhost:8000/backend-api/"` 并给 `model_providers.magpie` 声明 `requires_openai_auth = true`；`auth.json` 写虚拟 ChatGPT 登录并保留原有 `OPENAI_API_KEY`，写前备份到 `auth.json.codex-toolbox-virtual.bak`，关开关时按备份还原并校验字节一致；`lib/chatgpt-compat.mjs` 在固定端口 8000 起 HTTPS 服务，只绑定 `127.0.0.1` 与 `::1`，用 `compat/recordings.json`（47 条脱敏录制）应答 `/backend-api/*`。首次开启会用 openssl 在 `~/.config/magpie/` 现场生成 CN=localhost 的 leaf 证书与私钥，按 SHA-1 指纹加入当前用户根证书，关开关时按指纹撤销（根存储和个人存储一起清）；旧版本内置的证书与私钥已从仓库移除，旧指纹也会在首次开启时清理。模型请求仍走 magpie 供应商自带的 `experimental_bearer_token`。四个启动环境变量写进 `HKCU\Environment`，写之前先把用户原来的值存进 `~/.config/magpie/codex-toolbox-env.json`，关开关时原样写回；写完广播一次 `WM_SETTINGCHANGE`，让从桌面启动的 Codex 也能看到。兼容服务与面板服务由两个 Windows 计划任务常驻，启动命令经 `compat/run-hidden.vbs` 隐藏控制台窗口。
+3. **Codex++ 式的虚拟账号 + 本地兼容服务**：`config.toml` 写 `chatgpt_base_url = "https://localhost:8000/backend-api/"` 并给 `model_providers.magpie` 声明 `requires_openai_auth = true`；`auth.json` 写虚拟 ChatGPT 登录并保留原有 `OPENAI_API_KEY`，写前备份到 `auth.json.codex-toolbox-virtual.bak`，支持已有 API Key 或 ChatGPT 登录，关开关时按备份还原并校验字节一致；`lib/chatgpt-compat.mjs` 在固定端口 8000 起 HTTPS 服务，只绑定 `127.0.0.1` 与 `::1`，用 `compat/recordings.json`（47 条脱敏录制）应答 `/backend-api/*`。首次开启会用 openssl 在 `~/.config/magpie/` 现场生成 CN=localhost 的 leaf 证书与私钥，按 SHA-1 指纹加入当前用户根证书，关开关时按指纹撤销（根存储和个人存储一起清）；旧版本内置的证书与私钥已从仓库移除，旧指纹也会在首次开启时清理。模型请求仍走 magpie 供应商自带的 `experimental_bearer_token`。四个启动环境变量写进 `HKCU\Environment`，写之前先把用户原来的值存进 `~/.config/magpie/codex-toolbox-env.json`，关开关时原样写回；写完广播一次 `WM_SETTINGCHANGE`，让从桌面启动的 Codex 也能看到。兼容服务与面板服务由两个 Windows 计划任务常驻，启动命令经 `compat/run-hidden.vbs` 隐藏控制台窗口。
 
 实证依据：`Browser.getVersion` / `Page.enable` / `DOM.getDocument` / `Runtime.evaluate` 在 9229 全部返回；官方 issue openai/codex#46382 确认 432 `Workspace routing is unavailable` 是桌面端已知问题。
 
@@ -78,8 +78,8 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 皮肤与任务仪表盘本质都是「等 Codex 的 9229 CDP → 附着 → 注入脚本」的常驻宿主：皮肤是 `codex皮肤\skin-host.ps1` 注入 `skin.js`，仪表盘是 `codex任务仪表盘\standalone\tokenlens-host.mjs` 注入 `tokenlens.js`（带自己的 `__tokenlensHostBinding` RPC 与 rollout-history 回读）。因此不把它们并进插件的单条 CDP 连接（那要重写 TokenLens 的 RPC），而是由 `lib/hosts.mjs` 把两个宿主当**受管子进程**：
 
 - 开关开 = 拉起对应宿主，开关关 = `taskkill /T /F` 杀进程树；`GET /api/hosts/state` 看两个宿主的 `enabled / running / pid / script / exists / lastError`。
-- 开关位置取实际运行态：宿主没跑起来（缺脚本、启动失败）时开关注释回弹为关，错误显示在面板错误行。
-- 插件服务启动时按 `~/.config/magpie/codex-toolbox-hosts.json` 对账：先清掉命令行匹配 `skin-host.ps1` / `tokenlens-host.mjs` 的孤儿进程，再按开关状态重新拉起；看门狗每 20s 检查一次，宿主异常退出且开关仍开则重拉。
+- 开关位置由用户期望状态决定；进程运行、功能就绪、操作阶段和失败原因单独报告。初次启动失败可回弹为关，运行中退出且仍期望开启时由 watchdog 退避重试。
+- 插件服务启动时按 `~/.config/magpie/codex-toolbox-hosts.json` 对账：先清掉启动命令与所属脚本路径匹配的孤儿进程，再按开关状态重新拉起；看门狗每 20s 检查一次，宿主异常退出且开关仍开则重拉。
 - 首次对账会 best-effort 注销旧的独立计划任务 `TokenLens Host` / `Codex Skin Host`，避免与子进程双开。两个宿主的代码是**随插件一起发布的副本**，放在 `hosts/skin` 与 `hosts/tokenlens`（不引用同级的独立仓库）：`hosts/skin/skin.js` + `skin-host.ps1`，`hosts/tokenlens/tokenlens.js` + `standalone/tokenlens-host.mjs`（含 adapter、rollout-history）。可用环境变量 `SKIN_DIR` / `TOKENLENS_DIR` 指向别处的副本。
 - 前提与注入相同：用户环境变量 `BUILD_FLAVOR=dev` + `CODEX_ELECTRON_CHROMIUM_SWITCHES`（Codex 在 9229 上开 CDP）。皮肤「检查更新」按钮依赖 `skin-host.ps1` 装的 `Runtime.addBinding`，走子进程方式时保持可用。
 - 两个注入副本的界面口径（2026-12-07）：皮肤只去输入框**外面**的衬底，卡片本体不动——composer 卡片保留客户端原生 fill/blur/22px 圆角（仅去掉 1px 内发光亮边），被清掉的是 `footer-` 容器的 `::before` 渐变与 `::after` 实色块（`--color-surface` #354552）：它们在卡片透明化尝试和原生半透明底下都会从卡片外围与下半截透出一整块灰蓝板。皮肤开启时这两层 `background:none`，壁纸铺到卡片边缘；关闭时随 html 类失效原样恢复（对比截图 `qa/skin-composer-2026-12-06/before.png` / `final-composer.png`，卡片内像素均差 15.8/765，外围均差 102.5/765）。仪表盘的 tok/s 读数改插「完全访问」按钮所在的绝对层（`data-placement="composer-access"`），紧跟按钮右缘 6px，不再被 access 簇的 `flex-grow` 顶到行中间（此前落在簇末尾，离文字 131px）。
@@ -90,7 +90,7 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 把本地 Skills 并入 Codex 输入框的 `/` 命令菜单（移植自 SkillBox `skills快捷调用` 的斜杠功能）。客户端本来就有 `skills/list` 数据与 `insertSkillMentionAtSelection`，只是没有把技能列进 `/` 菜单；载荷在渲染器里包装 `Array.prototype.filter`，在客户端过滤命令列表时把 React Query 缓存里的技能项并进去（`triggers:["/"]`、`group:"Skills"`，按 `id` 去重），`$` 触发保持原样。
 
 - 宿主：`hosts/slash/slash-host.ps1`（`lib/slash-host.mjs` 拉起）。与皮肤/仪表盘同一套路——等 9229 CDP、附着 `app://` 页面、`Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate` 注入 `lib/slash-skills.js`；宿主每 2 秒重新探一次，Codex 重启或整页重载后自动补装。
-- 开关状态是标记文件，不是进程存活：`~/.config/magpie/codex-toolbox-slash/` 下 `enabled`（开）、`disabled`（关）、`refresh`（重装一次）。宿主读标记、写 `status.json`（`state: running|disabled|waiting`）与 `slash-host.log`。开 = 写 enabled + refresh；关 = 写 disabled，若宿主不在跑先拉起来，**等 `status.json` 出现本次时间戳之后的 `disabled`（宿主已执行 `uninstall` 并还原 `Array.prototype.filter`）再杀进程**，超时 6 秒。宿主起不来（缺脚本、启动失败）时开关回弹为关，原因显示在面板错误行。
+- 开关状态是标记文件，不是进程存活：`~/.config/magpie/codex-toolbox-slash/` 下 `enabled`（开）、`disabled`（关）、`refresh`（重装一次）。宿主读标记、写 `status.json`（`state: running|disabled|waiting`）与 `slash-host.log`。开 = 写 enabled + refresh；关 = 写 disabled，若宿主不在跑先拉起来，**等待 `status.json` 确认本次唯一关闭请求已卸载载荷，并还原 `Array.prototype.filter`**；超时报告关闭未完成，保留重试信息。宿主起不来（缺脚本、启动失败）时开关回弹为关，原因显示在面板错误行。
 - 面板上的 `Codex 斜杠技能` 开关是 `GET /api/host/slash?token=…`，与另外两个宿主开关同一套 busy / token / 回 HTML 规则；`/api/state` 与 `/api/hosts/state` 同时给出 `slash` 状态。
 - 载荷的全局键是 `__codexToolboxSlash`，与 SkillBox 的 `__codexSlashSkills` 不同：两个宿主同时运行时各包一层 filter、按 id 去重，不会出现重复项（实测同页并存，菜单共 154 项）。
 - **首次开启需要完全退出并重启 Codex**（与注入相同：9229 CDP 只在 Codex 启动时按环境变量打开）。重启后菜单立即出现；此后开关不需要再重启。
@@ -102,19 +102,29 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 - 备份 `~/.codex/config.toml` → `config.toml.codex-toolbox.bak`；首次开启在用户配置目录生成自签 leaf 证书并加入当前用户根证书
 - 局部补丁：magpie 网关与当前模型、`model_catalog_json`、缺失时补安全的权限/输出默认值、MCP、禁用 `codex-app-tools` 插件、关闭本地自动化调度、遥测关闭
 - `auth.json` 先备份再写虚拟登录；设置 `CODEX_API_BASE_URL` / `CODEX_CA_CERTIFICATE` / `NODE_EXTRA_CA_CERTS` / `CODEX_REFRESH_TOKEN_URL_OVERRIDE` 四个用户环境变量（先存旧值，再广播 `WM_SETTINGCHANGE`）
-- 启动仅绑定 loopback 的 8000 兼容服务并等待心跳；启动 9229 CDP 守护并注入解锁脚本；全部步骤成功后才写 enabled 状态与刷新 Codex 页面
-- 任一步失败：把已经落地的改动逐项回滚（守护进程、环境变量、证书、虚拟登录），开关自动回到「关」，失败原因（certutil 的原始报错等）显示在面板开关下方
+- 启动仅绑定 loopback 的 8000 兼容服务；同时核验心跳、端口与进程身份。核心依赖及配置成功后提交启用状态，9229 CDP 接管独立报告并自动恢复。
+- 核心开启步骤失败：按持久化操作记录补偿本次已尝试的步骤，保留失败原因和未完成的清理步骤。面板中断后自动恢复。
 
 ## 关
 
-- 逐步执行且互不阻断：停兼容服务（等 8000 端口释放）→ 还原四个环境变量（写回用户原值）→ 撤销证书 → 还原 `auth.json` → 还原 `config.toml` → 停注入脚本与 CDP 连接
-- 兼容服务由 **magpie** 用自己的 bun 起子进程（`magpie-bun.exe "…/lib/compat-daemon.mjs"`），不是计划任务。关闭时会按端口占用者的命令行精确杀掉它；但 magpie 会立刻重新拉起（新 pid），这属于 magpie 的服务生命周期，**不算关闭失败**——所以关掉后 8000 仍可能被占，属正常。判据只看「同一个 pid 是否仍占端口」。
+- 逐步执行且互不阻断，失败保留待重试的步骤：停兼容服务（确认原 PID 已退出）→ 还原四个环境变量（写回用户原值）→ 撤销证书 → 还原 `auth.json` → 还原 `config.toml` → 停注入脚本与 CDP 连接
+- 兼容服务由 **magpie** 用自己的 bun 起子进程（`magpie-bun.exe "…/lib/compat-daemon.mjs"`），不是计划任务。关闭时重新确认端口 PID 和真实命令行后，仅终止已确认的原守护进程；但 magpie 会立刻重新拉起（新 pid），这属于 magpie 的服务生命周期，**不算关闭失败**——所以关掉后 8000 仍可能被占，属正常。注入状态与兼容守护进程实际健康状态独立报告。
 - 打开与关闭都是 `<a>` 导航：服务端在 busy 或 token 不对时也返回渲染好的页面（原因写进页面错误行），不再把 `{"error":"busy",…}` 这类 JSON 当正文显示。
 - `config.toml` 按 state.json 里保存的原值还原插件管理的字段。判定「是否仍处于注入态」用本插件专属的 `chatgpt_base_url`（`https://localhost:8000/backend-api/`）作签名——只看 `model_provider`/`openai_base_url` 会把 magpie 自己写的同名配置误判成还没关。
 - 「不要回裸 JSON」的补丁同时覆盖 `/api/inject`、`/api/host/skin`、`/api/host/dashboard`、`/api/host/slash`；带 `Accept: application/json` 的调用仍拿 JSON。
 - 备份文件保留作手动逃生
 
 **关完需要重启 Codex**：`config.toml` 和环境变量只在进程启动时生效，重启前 Codex 仍在用旧配置。
+
+## 架构生命周期
+
+- 任务仪表盘的速度按同一次调用的输出 token 和有效输出增量时间估算，显示约数；缺少可信调用时序时，仅对从开始完整观测并已结束的轮次显示整轮有效吞吐估算，包含等待和工具时间。无有效数据时显示 --。400 tok/s 仅作为指针刻度，速度数值不再截断。
+
+- `lib/injection-lifecycle.mjs` 统一启停、恢复、计时与补偿；中断状态写入 `~/.config/magpie/codex-toolbox-injection-operation.json`。开启中断补偿已尝试步骤，关闭中断继续剩余清理；已开启时恢复失败保留已成功配置。
+- `lib/daemon-lifecycle.mjs` 集中守护进程健康、所有权及启停。端口冲突保护其他进程，过期心跳先等待再确认是否需要重启。
+- `lib/panel-switches.mjs` 统一四个开关的期望状态、互斥、操作反馈和启动恢复；忙碌返回 409，未完成关闭可重试。
+- `lib/host-supervisor.mjs` 托管子进程的事件、退出、孤儿清理与退避；斜杠卸载保持独立确认协议。
+- `lib/takeover.mjs` 在会话代际间隔离旧请求，验证载荷注册和执行，移除旧注册后关闭刷新；Git 徽标继续复用接管连接。
 
 ## 面板开关
 

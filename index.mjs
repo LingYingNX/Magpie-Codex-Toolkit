@@ -3,18 +3,20 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { paths, setInjection, state } from "./lib/config.mjs";
 import { createTakeover } from "./lib/takeover.mjs";
 import { daemonStatus, ensureDaemon, stopDaemon } from "./lib/chatgpt-compat.mjs";
 import { disableVirtualAuth, enableVirtualAuth, virtualAuthStatus } from "./lib/virtual-auth.mjs";
-import { clearLaunchEnv, launchEnvStatus, setLaunchEnv } from "./lib/launch-env.mjs";
-import { certificateStatus, ensureCertificate, revokeCertificate } from "./lib/cert.mjs";
+import { clearLaunchEnv, launchEnvStatus, launchEnvHealthy, setLaunchEnv } from "./lib/launch-env.mjs";
+import { certificateStatus, certificateHealthy, ensureCertificate, revokeCertificate } from "./lib/cert.mjs";
 import { ensureUiService, removeUiServiceTask, uiServiceStatus, PANEL_PORT } from "./lib/ui-service.mjs";
 import { hostStatus, setHost, reconcileHosts, startHostWatchdog } from "./lib/hosts.mjs";
 import { slashHostStatus, setSlashHost, reconcileSlashHost, startSlashWatchdog } from "./lib/slash-host.mjs";
 import { createGitBadgePoller } from "./lib/git-badge.mjs";
+import { createInjectionLifecycle } from "./lib/injection-lifecycle.mjs";
+import { createPanelSwitches, SWITCH_ROUTES } from "./lib/panel-switches.mjs";
+export { runSteps } from "./lib/injection-lifecycle.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI = path.join(HERE, "ui");
@@ -97,19 +99,16 @@ function panelRows(token, flags) {
   ];
   return items.map((item) => {
     const [id, label, href, on, notes] = item;
-    const desc = notes.map((note) => '<small>' + escapeHtml(note) + "</small>").join("");
+    const detail = flags.details?.[id];
+    const feedback = [...notes];
+    if (detail?.lastError) feedback.push("操作异常：" + detail.lastError);
+    else if (detail?.enabled && detail.running === false) feedback.push("已开启，等待运行");
+    else if (detail?.enabled && detail.ready === false) feedback.push(id === "inject"
+      ? "配置已注入，等待 CDP 接管" : "进程运行，等待功能就绪");
+    if (id === "inject" && detail?.enabled && detail.takeover?.lastError) feedback.push("CDP：" + detail.takeover.lastError);
+    const desc = feedback.map((note) => '<small>' + escapeHtml(note) + "</small>").join("");
     return '<div class="item">' + switchRow(id, label, href, on, desc) + "</div>";
   }).join("\n");
-}
-
-function panelFlags() {
-  const st = hostStatus();
-  return {
-    inject: state().enabled,
-    skin: st.skin.running,
-    dashboard: st.dashboard.running,
-    slash: slashHostStatus().enabled
-  };
 }
 
 export function panelHtml(token, flags, error) {
@@ -145,120 +144,115 @@ function serveStatic(res, rel) {
   res.end(body);
 }
 
-let takeover = null;
-let gitBadge = null;
-let busy = null;
-let busyError = null;
-let lastTimings = null;
-const TIMING_LOG = path.join(os.homedir(), ".config", "magpie", "codex-toolbox-timing.log");
-
-function roundMs(start) {
-  return Math.round((performance.now() - start) * 10) / 10;
-}
-
-// 跑一组步骤。默认「失败继续」并收集错误；collector 给了就同时记录每步耗时，
-// stopOnError 给了就遇错立即抛（开启注入用这个，好让外层回滚）。
-// 以前这里是三个近似实现（runSteps / runStepsTimed / recordStep），改一处漏两处。
-export async function runSteps(steps, options = {}) {
-  const { collector = null, stopOnError = false } = options;
-  const errors = [];
-  for (const [label, fn] of steps) {
-    const start = performance.now();
-    try {
-      await fn();
-      if (collector) collector.push({ label, ms: roundMs(start), error: null });
-    } catch (error) {
-      const message = String((error && error.message) || error);
-      errors.push(label + ": " + message);
-      if (collector) collector.push({ label, ms: roundMs(start), error: message });
-      if (stopOnError) throw error;
-    }
-  }
-  return errors;
-}
-
-async function cleanupEnabling() {
-  const errors = await runSteps([
-    ["daemon", async () => {
-        const r = await stopDaemon();
-        // stopDaemon 不抛异常，只把原因写进 lastError；这里显式失败，
-        // 否则「关掉了」但 8000 还被 magpie 起的 bun 子进程占着也不会报错。
-        if (r && r.lastError) throw new Error(r.lastError);
-      }],
-    ["launch env", async () => { await clearLaunchEnv(); }],
-    ["certificate", async () => { await revokeCertificate(); }],
-    ["virtual login", async () => { disableVirtualAuth(paths()); }],
-    ["takeover", async () => { if (gitBadge) gitBadge.stop(); await takeover.stop().catch(() => {}); }]
-  ]);
-  if (errors.length) throw new Error(errors.join("; "));
-}
-
-async function applyInjection(enabling, options = {}) {
-  const { startup = false } = options;
-  busyError = null;
-  const steps = [];
-  const started = performance.now();
-  try {
-    if (enabling) {
-      // 开启：任一步失败就抛，交给下面的回滚；每步耗时记进 steps 供面板展示。
-      await runSteps([
-        ["certificate", () => ensureCertificate()],
-        ["virtual login", async () => { enableVirtualAuth(paths()); }],
-        ["launch env", async () => {
+function createProductionSwitches(options) {
+  const takeover = createTakeover({ port: numberFrom(options.cdpPort, 9229, 1, 65535) });
+  const gitBadge = createGitBadgePoller({ takeover });
+  const location = paths();
+  const injection = createInjectionLifecycle({
+    journalFile: path.join(location.magpieDir, "codex-toolbox-injection-operation.json"),
+    readState: state,
+    onTiming(timing) {
+      fs.appendFileSync(path.join(location.magpieDir, "codex-toolbox-timing.log"), JSON.stringify(timing) + "\n");
+    },
+    operations: {
+      certificate: {
+        healthy: certificateHealthy,
+        residual: () => certificateStatus().installed,
+        async enable() {
+          if (!(await ensureCertificate())) throw new Error("certificate installation failed");
+        },
+        disable: revokeCertificate
+      },
+      "virtual login": {
+        healthy: () => virtualAuthStatus(location).active,
+        enable: () => enableVirtualAuth(location),
+        disable: () => disableVirtualAuth(location)
+      },
+      "launch env": {
+        healthy: launchEnvHealthy,
+        residual: () => { const current = launchEnvStatus(); return current.active || current.hasBackup; },
+        async enable() {
           if (!(await setLaunchEnv())) throw new Error("launch env failed");
-        }],
-        ["daemon", async () => {
+        },
+        disable: clearLaunchEnv
+      },
+      daemon: {
+        healthy: () => daemonStatus().running,
+        async enable() {
           const daemon = await ensureDaemon();
           if (!daemon.running) throw new Error("compat daemon failed: " + (daemon.lastError || ""));
-        }],
-        // 面板重启时配置与注入态本来就是一致的：只重新 attach，不重写配置、不刷新页面。
-        ["config", async () => { if (!startup) setInjection(true); }],
-        ["takeover start", async () => { takeover.start(); if (gitBadge) gitBadge.start(); }],
-        ["reload", async () => { if (!startup) await takeover.reload().catch(() => {}); }]
-      ], { collector: steps, stopOnError: true });
-    } else {
-      const errors = await runSteps([
-        ["daemon", async () => {
-          const r = await stopDaemon();
-          // stopDaemon 不抛异常，只把原因写进 lastError；这里显式失败，
-          // 否则「关掉了」但 8000 还被 magpie 起的 bun 子进程占着也不会报错。
-          if (r && r.lastError) throw new Error(r.lastError);
-        }],
-        ["launch env", async () => { await clearLaunchEnv(); }],
-        ["certificate", async () => { await revokeCertificate(); }],
-        ["virtual login", async () => { disableVirtualAuth(paths()); }],
-        ["config", async () => { setInjection(false); }],
-        ["takeover", async () => {
-          // 关闭时刷新一次，让解锁脚本对 DOM 的改动（去掉的 disabled / 内联 opacity）
-          // 立刻清掉、页面回到未注入外观；随即解绑注入。reload() 自带 1.2s 去重，
-          // 不会和别的刷新请求叠加成「重复刷新」。
-          if (gitBadge) gitBadge.stop();
-          await takeover.reload().catch(() => {});
-          await takeover.stop().catch(() => {});
-        }]
-      ], { collector: steps });
-      if (errors.length) busyError = errors.join("; ");
-    }
-  } catch (error) {
-    busyError = String((error && error.message) || error);
-    if (enabling) {
-      try {
-        await cleanupEnabling();
-      } catch (rollbackError) {
-        busyError += "; rollback failed: " + String((rollbackError && rollbackError.message) || rollbackError);
-      }
-      try {
-        setInjection(false);
-      } catch (restoreError) {
-        busyError += "; config restore failed: " + String((restoreError && restoreError.message) || restoreError);
+        },
+        async disable() {
+          const daemon = await stopDaemon();
+          if (daemon.lastError) throw new Error(daemon.lastError);
+        }
+      },
+      config: {
+        healthy: () => { const current = state(); return current.enabled && current.injected; },
+        enable: () => setInjection(true),
+        disable: () => setInjection(false)
+      },
+      takeover: {
+        async enable({ recovering }) {
+          takeover.start();
+          gitBadge.start();
+          if (!recovering) await takeover.reload();
+        },
+        async disable({ rollback }) {
+          gitBadge.stop();
+          const result = await takeover.stop({ reload: !rollback });
+          if (result?.lastError) throw new Error(result.lastError);
+        }
       }
     }
-  } finally {
-    const totalMs = roundMs(started);
-    lastTimings = { at: new Date().toISOString(), enabling, totalMs, steps };
-    try { fs.appendFileSync(TIMING_LOG, JSON.stringify(lastTimings) + "\n"); } catch {}
-    busy = null;
-  }
+  });
+  const adapters = {
+    inject: {
+      status() {
+        const current = state();
+        const lifecycle = injection.status();
+        const cdp = takeover.status();
+        return { ...current, ...lifecycle, running: current.injected, ready: Boolean(cdp.injectedAt), operationRunning: lifecycle.running, takeover: cdp };
+      },
+      set: (enabled) => injection.execute(enabled ? "enable" : "disable")
+    },
+    skin: { status: () => hostStatus().skin, set: async (enabled) => (await setHost("skin", enabled)).skin },
+    dashboard: { status: () => hostStatus().dashboard, set: async (enabled) => (await setHost("dashboard", enabled)).dashboard },
+    slash: { status: slashHostStatus, set: setSlashHost }
+  };
+  const recover = {
+    inject: () => injection.execute("recover"),
+    async skin() {
+      try { await reconcileHosts(); } finally { startHostWatchdog(); }
+      return hostStatus().skin;
+    },
+    dashboard: () => hostStatus().dashboard,
+    async slash() {
+      try {
+        const result = await reconcileSlashHost();
+        if (result.pendingDisable) await setSlashHost(false);
+      } finally { startSlashWatchdog(); }
+      return slashHostStatus();
+    }
+  };
+  return {
+    controller: createPanelSwitches({ adapters, recover }),
+    snapshot() {
+      return {
+        ...state(),
+        takeover: takeover.status(),
+        compat: daemonStatus(),
+        virtualAuth: virtualAuthStatus(location),
+        launchEnv: launchEnvStatus(),
+        certificate: certificateStatus(),
+        uiService: uiServiceStatus(),
+        hosts: hostStatus(),
+        slash: slashHostStatus(),
+        injection: injection.status(),
+        lastTimings: injection.status().lastTimings
+      };
+    }
+  };
 }
 
 // 端口两条来源：插件选项（magpie 会通过 options 传它分配的端口）优先，缺省回落
@@ -269,12 +263,12 @@ export function resolvePort(options) {
   return Number.isFinite(value) && value > 0 && value < 65536 ? value : PANEL_PORT;
 }
 
-function start(options = {}) {
+export function start(options = {}) {
   const port = resolvePort(options);
   const host = "127.0.0.1";
   const token = crypto.randomBytes(32).toString("hex");
-  takeover = createTakeover({ port: numberFrom(options.cdpPort, 9229, 1, 65535) });
-  gitBadge = createGitBadgePoller({ takeover });
+  const { controller, snapshot } = options.switches || createProductionSwitches(options);
+  const panelFlags = controller.flags;
   const tokenMatches = (given) => {
     const left = Buffer.from(String(given || ""));
     const right = Buffer.from(token);
@@ -304,99 +298,29 @@ function start(options = {}) {
     if (blocksCrossSite(fetchSite, url.pathname, tokenMatches(suppliedToken))) return json(res, 403, { error: "cross-site" });
 
     if (req.method === "GET" && url.pathname === "/") {
-      return renderIndex(res, token, panelFlags(), 200, busyError);
+      return renderIndex(res, token, panelFlags(), 200, controller.status().busyError);
     }
 
-    if (req.method === "GET" && url.pathname === "/api/state") {
-      if (!tokenMatches(suppliedToken)) return json(res, 403, { error: "bad token" });
-      return json(res, 200, {
-        ok: true,
-        ...state(),
-        takeover: takeover ? takeover.status() : null,
-        compat: daemonStatus(),
-        virtualAuth: virtualAuthStatus(paths()),
-        launchEnv: launchEnvStatus(),
-        certificate: certificateStatus(),
-        uiService: uiServiceStatus(),
-        hosts: hostStatus(),
-        slash: slashHostStatus(),
-        busy,
-        busyError,
-        lastTimings
-      });
-    }
-
-    if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/inject") {
-      // 开关是 <a> 导航：busy / 坏 token 也必须回页面，否则浏览器会把 409 的
-      // JSON 当正文显示出来（用户看到 {"error":"busy",...}）。
+    const switchName = SWITCH_ROUTES.get(url.pathname);
+    if ((req.method === "GET" || req.method === "POST") && switchName) {
       const html = wantsHtml(req);
       if (!tokenMatches(suppliedToken)) {
         if (html) return renderIndex(res, token, panelFlags(), 403, "bad token");
         return json(res, 403, { error: "bad token" });
       }
-      if (busy) {
-        if (html) return renderIndex(res, token, panelFlags(), 409, "busy: " + busy);
-        return json(res, 409, { error: "busy", busy, busyError });
-      }
-      const enabling = !state().enabled;
-      busy = enabling ? "enabling" : "disabling";
-      await applyInjection(enabling);
-      return renderIndex(res, token, panelFlags(), 200, busyError);
+      const result = await controller.toggle(switchName);
+      if (html) return renderIndex(res, token, panelFlags(), result.status, result.error === "busy" ? "busy: " + result.busy : result.error);
+      return json(res, result.status, { ok: !result.error, ...result });
     }
 
-    if (req.method === "GET" && url.pathname === "/api/hosts/state") {
+    if (req.method === "GET" && (url.pathname === "/api/state" || url.pathname === "/api/hosts/state")) {
       if (!tokenMatches(suppliedToken)) return json(res, 403, { error: "bad token" });
-      return json(res, 200, { ok: true, hosts: hostStatus(), slash: slashHostStatus(), busy, busyError });
-    }
-
-    if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/host/slash") {
-      if (!tokenMatches(suppliedToken)) {
-        if (wantsHtml(req)) return renderIndex(res, token, panelFlags(), 403, "bad token");
-        return json(res, 403, { error: "bad token" });
+      const current = snapshot();
+      const panel = controller.status();
+      if (url.pathname === "/api/hosts/state") {
+        return json(res, 200, { ok: true, hosts: current.hosts, slash: current.slash, ...panel });
       }
-      if (busy) {
-        if (wantsHtml(req)) return renderIndex(res, token, panelFlags(), 409, "busy: " + busy);
-        return json(res, 409, { error: "busy", busy, busyError });
-      }
-      busy = "host:slash";
-      let slashError = "";
-      try {
-        const next = await setSlashHost(!slashHostStatus().enabled);
-        // 宿主脚本缺失 / 启动失败时 ensure() 只记 lastError 不抛：把原因显示在面板错误行，
-        // 否则开关会显示「开」而实际什么都没发生。
-        if (next.lastError) slashError = next.lastError;
-      } catch (error) {
-        slashError = String((error && error.message) || error);
-      } finally {
-        busy = null;
-      }
-      renderIndex(res, token, panelFlags(), 200, slashError);
-      return;
-    }
-
-    if ((req.method === "GET" || req.method === "POST") &&
-        (url.pathname === "/api/host/skin" || url.pathname === "/api/host/dashboard")) {
-      if (!tokenMatches(suppliedToken)) {
-        if (wantsHtml(req)) return renderIndex(res, token, panelFlags(), 403, "bad token");
-        return json(res, 403, { error: "bad token" });
-      }
-      if (busy) {
-        if (wantsHtml(req)) return renderIndex(res, token, panelFlags(), 409, "busy: " + busy);
-        return json(res, 409, { error: "busy", busy, busyError });
-      }
-      const name = url.pathname === "/api/host/skin" ? "skin" : "dashboard";
-      busy = "host:" + name;
-      let hostError = "";
-      try {
-        const current = hostStatus()[name];
-        await setHost(name, !current.running);
-      } catch (error) {
-        hostError = String((error && error.message) || error);
-      } finally {
-        busy = null;
-      }
-      renderIndex(res, token, panelFlags(), 200, hostError);
-      return;
+      return json(res, 200, { ok: true, ...current, ...panel });
     }
 
     return serveStatic(res, url.pathname);
@@ -409,22 +333,7 @@ function start(options = {}) {
     });
     server.listen(port, host, () => {
       console.log("codex-toolbox: http://" + host + ":" + port);
-      const current = state();
-      if (current.enabled) {
-        busy = "enabling";
-        setImmediate(() => { applyInjection(true, { startup: current.injected }); });
-      } else if (!current.configOk) {
-        busy = "disabling";
-        setImmediate(() => { applyInjection(false); });
-      }
-      try {
-        reconcileHosts();
-        startHostWatchdog();
-        reconcileSlashHost();
-        startSlashWatchdog();
-      } catch (error) {
-        busyError = String((error && error.message) || error);
-      }
+      void controller.startup();
       resolve({ port, close: () => server.close() });
     });
   });

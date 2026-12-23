@@ -40,6 +40,7 @@ test("disable clears enabled and leaves the disabled flag for the host", async (
   const status = await host.set(false);
   assert.equal(status.enabled, false);
   assert.equal(status.running, false);
+  assert.match(status.lastError, /卸载确认超时/);
   const dir = slashStatus(env).dir;
   assert.equal(fs.existsSync(path.join(dir, "disabled")), true);
   assert.equal(fs.existsSync(path.join(dir, "enabled")), false);
@@ -56,11 +57,13 @@ test("disable waits for the host to report it uninstalled before killing it", as
     killMatchImpl() {},
     delay: async () => {
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ state: "disabled", at: new Date().toISOString() }));
+      const disableToken = fs.readFileSync(path.join(dir, "disabled"), "utf8");
+      fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ state: "disabled", pid: 77, disableToken, at: new Date().toISOString() }));
     }
   });
   await host.set(true);
-  await host.set(false);
+  const result = await host.set(false);
+  assert.equal(result.lastError, null);
   assert.deepEqual(killed, [77]);
   assert.equal(host.status().running, false);
 });

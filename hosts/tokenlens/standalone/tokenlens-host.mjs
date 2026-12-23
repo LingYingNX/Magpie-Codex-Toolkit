@@ -6,7 +6,7 @@
 //   2. 绝不自己启动 Codex。用户双击桌面图标启动，端口由启动参数打开。
 //   3. 注入必须幂等。tokenlens.js 没有自带守卫，重复 evaluate 会渲染双份状态栏。
 import { execFile } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,17 @@ const logPath = path.join(here, "tokenlens-host.log");
 
 const port = Number(process.env.TOKENLENS_CDP_PORT || 9229);
 const powershell = "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+const statusFile = process.env.CODEX_TOOLBOX_HOST_STATUS_FILE;
+const hostInstance = process.env.CODEX_TOOLBOX_HOST_INSTANCE;
+
+function reportStatus(phase, error = null) {
+  if (!statusFile || !hostInstance) return;
+  try {
+    writeFileSync(statusFile, JSON.stringify({
+      pid: process.pid, instance: hostInstance, phase, error, at: new Date().toISOString()
+    }), "utf8");
+  } catch { /* standalone host remains usable if the panel status path is unavailable */ }
+}
 
 function log(message) {
   const line = "[" + new Date().toISOString() + "] " + message;
@@ -228,16 +239,19 @@ async function register(cdp, session) {
 async function activate(cdp) {
   const plugin = await readFile(pluginPath, "utf8");
   const adapter = await readFile(adapterPath, "utf8");
-  // 已经有运行时就不重复执行：tokenlens.js 会挂新的事件监听与观察器，重复注入会双份渲染。
+  // 同版本运行时不重复执行；版本变化时由载荷的 dispose 守卫接管。
+  const version = Number(plugin.match(/const codexPlusUsageVersion = (\d+);/)?.[1]);
+  if (!Number.isSafeInteger(version) || version <= 0) throw new Error("TokenLens runtime version missing");
   // 但要一起看样式：addScriptToEvaluateOnNewDocument 的脚本在文档最早时机执行，
   // 那时 document.head 还不存在，样式会装不上，状态栏就变成竖排的裸文本。
   // 运行时在、样式不在 = 半注入状态，必须补一次。
   const state = await cdp.evaluate(`(() => ({
     runtime: typeof window.__codexPlusThroughputStatusLineRuntime === "object",
+    version: window.__codexPlusThroughputStatusLineRuntime?.version,
     style: !!document.getElementById("codex-plus-throughput-statusline-style"),
   }))()`);
-  if (state?.runtime === true && state?.style === true) return false;
-  if (state?.runtime === true) {
+  if (state?.runtime === true && state.version === version && state?.style === true) return false;
+  if (state?.runtime === true && state.version === version) {
     // 半注入：只补样式，不重跑整个脚本（否则会挂第二套监听器）。
     const written = await cdp.evaluate(`(() => {
       const runtime = window.__codexPlusThroughputStatusLineRuntime;
@@ -266,6 +280,7 @@ async function activate(cdp) {
 
 async function main() {
   log("TokenLens 宿主启动（端口 " + port + "）");
+  reportStatus("waiting");
   // 安装位置只用于打一行日志。拿不到就跳过，不能因此不附着。
   try {
     const packageInfo = await getPackage();
@@ -303,11 +318,14 @@ async function main() {
     try {
       const target = page || (await waitForPage(30000));
       if (!target) { page = null; await sleep(2000); continue; }
+      reportStatus("waiting");
       cdp = await Cdp.connect(target.webSocketDebuggerUrl);
       log("已连接 " + target.url);
       await runSession(cdp);
     } catch (error) {
       log("会话结束: " + (error?.message || error));
+      if (cdp?.closed) reportStatus("waiting");
+      else reportStatus("error", String(error?.message || error));
     } finally {
       if (cdp) cdp.close();
     }
@@ -339,13 +357,27 @@ async function runSession(cdp) {
   });
 
   await register(cdp, session);
-  await activate(cdp);
+  async function activateAndReport() {
+    await activate(cdp);
+    if (!statusFile || !hostInstance || cdp.closed) return;
+    const ready = await cdp.evaluate(`typeof window.__codexPlusThroughputStatusLineRuntime === "object" &&
+      !!document.getElementById("codex-plus-throughput-statusline-style")`);
+    if (cdp.closed) return;
+    if (ready === true) reportStatus("ready");
+    else reportStatus("error", "TokenLens runtime/style not confirmed");
+  }
+  await activateAndReport();
 
   // 页面重载：注册脚本会在新文档自动执行；这里只在它没跑起来时补一次。
   cdp.on((message) => {
     if (message?.method !== "Page.loadEventFired" && message?.method !== "Page.frameNavigated") return;
+    if (!cdp.closed) reportStatus("waiting");
     setTimeout(() => {
-      void activate(cdp).catch((error) => log("重新注入失败: " + error.message));
+      if (statusFile && hostInstance && cdp.closed) return;
+      void activateAndReport().catch((error) => {
+        log("重新注入失败: " + error.message);
+        if (!cdp.closed) reportStatus("error", String(error?.message || error));
+      });
     }, 1500);
   });
 
@@ -417,5 +449,6 @@ async function handleHostCall(cdp, rawPayload) {
 
 main().catch((error) => {
   log("宿主错误: " + (error?.message || error));
+  reportStatus("error", String(error?.message || error));
   process.exitCode = 1;
 });

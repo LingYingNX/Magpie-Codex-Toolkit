@@ -23,9 +23,9 @@ function Write-Log([string]$msg) {
   try { Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 } catch { }
 }
 
-# 状态文件给面板读：state = running / disabled / waiting，pid 用于排查残留。
-function Write-Status([string]$state, [string]$targetId) {
-  $value = @{ state = $state; pid = $PID; target = $targetId; at = (Get-Date).ToString("o") } | ConvertTo-Json -Compress
+# 状态文件给面板读；disableToken 确认的是本次关闭请求。
+function Write-Status([string]$state, [string]$targetId, [string]$disableToken = "", [string]$errorMessage = "") {
+  $value = @{ state = $state; pid = $PID; target = $targetId; at = (Get-Date).ToString("o"); disableToken = $disableToken; error = $errorMessage } | ConvertTo-Json -Compress
   try { [System.IO.File]::WriteAllText($statusPath, $value, (New-Object System.Text.UTF8Encoding($false))) } catch { }
 }
 
@@ -34,25 +34,36 @@ function Get-Payload() {
   return [System.IO.File]::ReadAllText($ScriptPath, [System.Text.Encoding]::UTF8)
 }
 
-function Test-CdpPort([int]$timeoutMs) {
+function Test-CdpPort([int]$timeoutMs, [switch]$Strict) {
   $c = New-Object System.Net.Sockets.TcpClient
   try {
     $t = $c.BeginConnect("127.0.0.1", $Port, $null, $null)
-    if (-not $t.AsyncWaitHandle.WaitOne($timeoutMs)) { return $false }
+    if (-not $t.AsyncWaitHandle.WaitOne($timeoutMs)) {
+      if ($Strict) { throw "CDP port probe timeout" }
+      return $false
+    }
     $c.EndConnect($t)
     return $true
   } catch {
+    if ($Strict) {
+      $cause = $_.Exception.GetBaseException()
+      if (-not ($cause -is [System.Net.Sockets.SocketException] -and
+          $cause.SocketErrorCode -eq [System.Net.Sockets.SocketError]::ConnectionRefused)) { throw }
+    }
     return $false
   } finally {
     $c.Close()
   }
 }
 
-function Find-PageTarget() {
-  if (-not (Test-CdpPort 300)) { return $null }
+function Find-PageTarget([switch]$Strict) {
+  if (-not (Test-CdpPort 300 -Strict:$Strict)) { return $null }
   try {
     $list = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $Port + "/json/list") -TimeoutSec 3
-  } catch { return $null }
+  } catch {
+    if ($Strict) { throw }
+    return $null
+  }
   foreach ($t in @($list)) {
     if ($t.type -eq "page" -and $t.url -like "app://-*" -and $t.webSocketDebuggerUrl) { return $t }
   }
@@ -152,7 +163,8 @@ $null = New-Item -ItemType Directory -Force -Path $flagDir -ErrorAction Silently
 
 # 单实例：重复启动（看门狗与手工各拉一次）时后到的直接退出。
 $mutex = New-Object System.Threading.Mutex($false, "CodexToolboxSlashHost")
-if (-not $mutex.WaitOne(0)) { exit }
+try { if (-not $mutex.WaitOne(0)) { exit } }
+catch [System.Threading.AbandonedMutexException] { }
 
 $flagPath = Join-Path $flagDir "disabled"
 $refreshPath = Join-Path $flagDir "refresh"
@@ -160,22 +172,30 @@ $refreshPath = Join-Path $flagDir "refresh"
 while ($true) {
   # 开关关掉：先卸载载荷、写状态，再退出让面板收尸（插件更新后由 reconcile 重新拉起）。
   if (Test-Path -LiteralPath $flagPath) {
-    $target = Find-PageTarget
-    if ($target) {
-      $cdp = $null
-      try {
+    $disableToken = ""
+    $target = $null
+    $cdp = $null
+    try {
+      $disableToken = [System.IO.File]::ReadAllText($flagPath)
+      $target = Find-PageTarget -Strict
+      if ($target) {
         $cdp = New-Object CdpSession
         $cdp.Connect($target.webSocketDebuggerUrl)
-        [void](Invoke-Evaluate $cdp "(()=>{try{if(window.__codexToolboxSlash&&window.__codexToolboxSlash.uninstall)window.__codexToolboxSlash.uninstall()}catch(e){};delete window.__codexToolboxSlash;return true})()")
+        $result = Invoke-Evaluate $cdp "(()=>{const host=window.__codexToolboxSlash;if(host){host.uninstall()}return !window.__codexToolboxSlash})()"
+        if ($result.value -ne $true) { throw "renderer did not confirm slash uninstall" }
         Write-Log "disabled by flag"
-      } catch {
-        Write-Log ("disable failed: " + $_.Exception.Message)
-      } finally {
-        if ($cdp) { $cdp.Close() }
       }
+      Write-Status "disabled" $null $disableToken
+      exit
+    } catch {
+      $message = $_.Exception.Message
+      Write-Log ("disable failed: " + $message)
+      Write-Status "error" $null $disableToken $message
+    } finally {
+      if ($cdp) { $cdp.Close() }
     }
-    Write-Status "disabled" $null
-    exit
+    Start-Sleep -Seconds 1
+    continue
   }
   $target = Find-PageTarget
   if (-not $target) { Write-Status "waiting" $null; Start-Sleep -Seconds 2; continue }
@@ -222,8 +242,11 @@ while ($true) {
       Start-Sleep -Seconds 2
     }
   } catch {
-    Write-Log ("attach failed: " + $_.Exception.Message)
-    if ($cdp) { $cdp.Close() }
+    $message = $_.Exception.Message
+    Write-Log ("attach failed: " + $message)
+    Write-Status "error" $target.id "" $message
     Start-Sleep -Seconds 3
+  } finally {
+    if ($cdp) { $cdp.Close() }
   }
 }

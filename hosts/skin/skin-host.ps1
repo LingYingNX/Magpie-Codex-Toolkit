@@ -15,6 +15,16 @@ function Write-Log([string]$msg) {
   try { Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 } catch { }
 }
 
+function Write-ToolboxStatus([string]$phase, [string]$errorMessage = "") {
+  $file = $env:CODEX_TOOLBOX_HOST_STATUS_FILE
+  $instance = $env:CODEX_TOOLBOX_HOST_INSTANCE
+  if (-not $file -or -not $instance) { return }
+  try {
+    $value = @{ pid = $PID; instance = $instance; phase = $phase; error = $errorMessage; at = (Get-Date).ToString("o") } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($file, $value, (New-Object System.Text.UTF8Encoding($false)))
+  } catch { }
+}
+
 function Get-SkinSource() {
   if (-not (Test-Path -LiteralPath $ScriptPath)) { throw "skin.js not found: $ScriptPath" }
   return [System.IO.File]::ReadAllText($ScriptPath, [System.Text.Encoding]::UTF8)
@@ -279,6 +289,11 @@ function Attach-AndInject() {
     [void](Invoke-Evaluate $cdp $source)
     $probe = Invoke-Evaluate $cdp "JSON.stringify({v:(window.__codexSkinRuntime||{}).version||null})"
     Write-Log ("injected, probe=" + $probe.value)
+    if ($env:CODEX_TOOLBOX_HOST_INSTANCE) {
+      $probeState = $probe.value | ConvertFrom-Json
+      if (-not $probeState.v) { throw "skin runtime not confirmed" }
+      Write-ToolboxStatus "ready"
+    }
     Trim-HostWorkingSet
     return $cdp
   } catch {
@@ -315,6 +330,7 @@ try {
 }
 
 Write-Log ("start port=" + $Port + " script=" + $ScriptPath + " process=" + $ProcessName + " watch=" + $Watch)
+Write-ToolboxStatus "waiting"
 if (-not (Test-CdpPort 300)) { Write-Log "waiting for Codex CDP port" }
 
 while ($true) {
@@ -322,6 +338,7 @@ while ($true) {
   # the 90s attach timeout). Polling a refused connect is ~0.5ms, so this loop
   # idles at a few hundredths of a percent of one core.
   if (-not (Test-CdpPort 300)) {
+    Write-ToolboxStatus "waiting"
     if (-not $Watch) { Write-Log "Codex CDP port not up, host exits"; break }
     while (-not (Test-CdpPort 300)) { Start-Sleep -Seconds 3 }
     Write-Log "Codex CDP port up"
@@ -332,6 +349,7 @@ while ($true) {
     $cdp = Attach-AndInject
   } catch {
     Write-Log ("attach failed: " + $_.Exception.Message)
+    Write-ToolboxStatus "error" $_.Exception.Message
   }
 
   if (-not $cdp) {
@@ -360,6 +378,7 @@ while ($true) {
   }
 
   if (-not (Test-CdpPort 300)) { Write-Log "Codex exited" } else { Write-Log "re-attaching" }
+  Write-ToolboxStatus "waiting"
   $cdp.Close()
   if (-not $Watch) { break }
   Start-Sleep -Seconds 1
