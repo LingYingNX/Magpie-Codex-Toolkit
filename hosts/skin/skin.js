@@ -1,7 +1,7 @@
 /* Codex 皮肤 — renderer payload, injected by skin-host.ps1 over CDP */
 (function () {
   "use strict";
-  var VERSION = "0.2.6";
+  var VERSION = "0.2.7";
   var GLOBAL_KEY = "__codexSkinRuntime";
   var LS_KEY = "codexSkin.v1";
   var DB_NAME = "codexSkin";
@@ -236,6 +236,7 @@
     "html." + ON_CLASS + " { background-color: #14121a !important; }",
     "html." + ON_CLASS + " body { background-color: transparent !important; }",
     "html." + ON_CLASS + " main[data-app-shell-main-surface] { background-color: transparent !important; }",
+    "html." + ON_CLASS + " [data-app-shell-surface-backing]::before { background-color: transparent !important; }",
     "html." + ON_CLASS + " [class~=\"electron:bg-surface\"] { background-color: transparent !important; }",
     "html." + ON_CLASS + " div[class~=\"bg-surface\"][class~=\"inset-y-0\"] { background-color: transparent !important; }",
     /* 整屏容器与空态遮罩也是 bg-surface 实色，之前漏了它们，壁纸被盖住只剩一圈残底色 */
