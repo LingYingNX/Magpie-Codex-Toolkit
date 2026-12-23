@@ -58,7 +58,7 @@
   const codexPlusUsageStatusLineId = "codex-plus-throughput-statusline";
   const codexPlusUsagePopoverId = "codex-plus-throughput-popover";
   const codexPlusUsageStyleId = "codex-plus-throughput-statusline-style";
-  const codexPlusUsageVersion = 46;
+  const codexPlusUsageVersion = 50;
   const codexPlusUsageThemeKey = "tokenlens-theme";
   const codexPlusUsageGlobalApiKey = "__codexDailyTokenUsage";
   const codexPlusUsageDailyLedgerKey = "tokenlens-daily-usage";
@@ -82,7 +82,6 @@
   const codexPlusUsageMaxTurns = 32;
   const codexPlusUsageMaxLiveSamples = 512;
   const codexPlusUsageMaxChartBars = 200;
-  const codexPlusUsageChartAxisWindow = 20;
   const codexPlusUsagePopoverHideMs = 120;
   // 仅用于仪表盘指针满偏刻度，数值显示不受该刻度限制。
   const codexPlusUsageMeterScale = 400;
@@ -119,6 +118,7 @@
     turns: new Map(),
     threadSettledCalls: new Map(),
     threadVisibleTotals: new Map(),
+    historyTimings: {},
     liveContextByThread: new Map(),
     liveContextFetchedAt: new Map(),
     liveContextPromises: new Map(),
@@ -190,7 +190,7 @@
         speed: (value) => `${value} tok/s`,
         aria: "吞吐状态栏",
         labels: {
-          title: "吞吐速度",
+          title: "当前速度",
           tool: "工具执行",
           toolKinds: {
             memory: "记忆库",
@@ -221,6 +221,7 @@
           modelScope: "明细来自近 7 天记录，可能少于任务总数",
           modelMain: "主会话",
           modelAgent: "子代理",
+          modelUnknownRole: "未知角色",
           modelUnknown: "未知模型",
           today: "今天消耗",
           yesterday: "昨天消耗",
@@ -255,10 +256,7 @@
           averageSpeed: "平均速度",
           averageSpeedHint: "本次打开后有效调用的输出量 / 增量时间估算，非服务端解码测速",
           speedHint: "按实时输出增量时间估算，缺少有效逐调用时间样本时显示 --",
-          wallSpeedHint: "整轮有效吞吐估算：本轮输出量 / 本轮墙钟时间，含等待和工具耗时",
-          wallSpeedLabel: "整轮",
-          visibleSpeedLabel: "可见输出",
-          visibleSpeedHint: "按屏幕上持续增长的回复文本估算 token 数，不含隐藏推理",
+          visibleSpeedHint: "生成期间按回复增量估算，结算后按记录的正文 token 和输出时长计算",
         },
         calls: (value) => value + "次",
         rounds: (value) => value + "轮",
@@ -272,7 +270,7 @@
       speed: (value) => `${value} tok/s`,
       aria: "Throughput status line",
       labels: {
-        title: "Throughput",
+        title: "Current speed",
         tool: "Tools",
         toolKinds: {
           memory: "Memory",
@@ -303,6 +301,7 @@
         modelScope: "From the last 7 days; may be less than the turn total",
         modelMain: "Main session",
         modelAgent: "Sub-agent",
+        modelUnknownRole: "Unknown role",
         modelUnknown: "Unknown model",
         today: "Today",
         yesterday: "Yesterday",
@@ -337,10 +336,7 @@
         averageSpeed: "avg speed",
         averageSpeedHint: "Estimated from output tokens / streamed delta time since page load",
         speedHint: "Estimated from streamed delta timing; -- when call timing is unavailable",
-        wallSpeedHint: "Effective turn throughput: output tokens / turn wall time, including waits and tools",
-        wallSpeedLabel: "turn",
-        visibleSpeedLabel: "visible output",
-        visibleSpeedHint: "Estimated from growing reply text, excluding hidden reasoning",
+        visibleSpeedHint: "Estimated during streaming and reconciled with recorded text tokens and output timing",
       },
       calls: (value) => value + (value === 1 ? " call" : " calls"),
       rounds: (value) => value + (value === 1 ? " turn" : " turns"),
@@ -904,9 +900,9 @@
       pendingDecodeMs: 0,
       timingBoundaryKnown: false,
       latestTimingValid: false,
-      usageCoverageComplete: false,
       settledCalls: [],
       visibleOutput: null,
+      visibleTotals: { output: 0, decodeMs: 0 },
       activeSkills: [],
       historySeeded: false,
       observedFromStart: false,
@@ -917,6 +913,7 @@
       toolIntervals: [],
       toolDetails: [],
       activeTools: new Map(),
+      recordedTools: new Map(),
       lastEventAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
     };
   }
@@ -967,7 +964,7 @@
     turn.timingBoundaryKnown = true;
     turn.latestTimingValid = paired;
     if (!paired) return;
-    const call = { output, decodeMs, observedAt: at };
+    const call = { output, decodeMs, observedAt: at, turnId: turn.turnId };
     turn.settledCalls.push(call);
     codexPlusUsageRememberThreadCall(turn, call);
     if (turn.settledCalls.length > codexPlusUsageMaxLiveSamples) {
@@ -1019,7 +1016,7 @@
     if (duration > 0 && end != null) start = end - duration;
     // 起点未知则只记可见明细，不把未知跨度算成工具耗时，否则会跨过整段思考时间。
     const valid = start != null && end > start;
-    if (valid) turn.toolIntervals.push([start, end]);
+    if (valid && kind.key !== "hook") turn.toolIntervals.push([start, end, id]);
     if (kind.visible !== false) {
       turn.toolDetails.push({
         id: String(id || `${kind.key}:${turn.toolDetails.length}`),
@@ -1041,13 +1038,10 @@
     if (method === "turn/started") {
       turn.timingBoundaryKnown = true;
       turn.observedFromStart = true;
-      turn.usageCoverageComplete = true;
       return turn;
     }
 
-    if (method === "item/agentMessage/delta"
-        || method === "item/reasoning/textDelta"
-        || method === "item/reasoning/summaryTextDelta") {
+    if (method === "item/agentMessage/delta") {
       if (typeof data.delta === "string" && data.delta.length > 0) {
         if (turn.toolBoundaryPending) turn.timingAmbiguous = true;
         if (turn.firstTokenAt == null) turn.firstTokenAt = at;
@@ -1112,8 +1106,8 @@
           turn,
           item.id,
           kind,
-          active?.startedAt,
-          at,
+          data.startedAtMs ?? data.started_at_ms ?? active?.startedAt,
+          data.completedAtMs ?? data.completed_at_ms ?? at,
           item.durationMs ?? item.duration_ms,
         );
         turn.activeTools.delete(item.id);
@@ -1201,8 +1195,8 @@
         if (lastCallTokens > 0) turn.lastCallTokens = lastCallTokens;
         // last 必须描述同一个调用；累计跳变或缺失 last 时不能用整个增量当单次输出。
         const completeCall = usage.last && !cumulativeReset && codexPlusUsageSameTotals(previous, deltas);
-        if (!completeCall) turn.usageCoverageComplete = false;
-        const pairedOutput = completeCall ? outputDelta : null;
+        const reasoning = codexPlusUsageFieldNumber(last, ["reasoningOutputTokens", "reasoning_output_tokens"]) ?? 0;
+        const pairedOutput = completeCall ? Math.max(0, outputDelta - reasoning) : null;
         codexPlusUsageSettleCall(turn, pairedOutput, at);
       }
       turn.skipMatchingUsage = false;
@@ -1286,7 +1280,7 @@
   }
 
   function codexPlusUsageRecordVisibleOutput(turn, item, tokens, at) {
-    if (!turn || turn.completedAt != null || !turn.observedFromStart || !item || tokens <= 0) return;
+    if (!turn || turn.completedAt != null || !item || tokens <= 0) return;
     const previous = turn.visibleOutput;
     if (!previous || previous.item !== item || tokens < previous.tokens || at - previous.at > codexPlusUsageSpeedWindowMs) {
       if (previous?.item === item && previous.tokens === tokens) return;
@@ -1298,6 +1292,8 @@
     const intervals = previous.intervals.filter((sample) => sample.observedAt > at - codexPlusUsageSpeedWindowMs);
     intervals.push(interval);
     turn.visibleOutput = { item, tokens, at, intervals };
+    turn.visibleTotals.output += interval.output;
+    turn.visibleTotals.decodeMs += interval.decodeMs;
 
     const totals = codexPlusUsageState.threadVisibleTotals;
     const current = totals.get(turn.threadId) || { output: 0, decodeMs: 0 };
@@ -1306,13 +1302,15 @@
   }
 
   function codexPlusUsageSampleVisibleOutput(turn, now) {
-    if (!turn?.observedFromStart || turn.completedAt != null || document.hidden || !turn.turnId) return;
-    const nodes = document.querySelectorAll('[data-response-update-host="local"][data-response-update-item]:not([data-completed-response-item])');
-    const node = Array.from(nodes).findLast((item) =>
-      item.getAttribute("data-response-update-thread") === turn.threadId &&
-      item.getAttribute("data-response-update-turn") === turn.turnId && item.getClientRects().length);
-    const markdown = node?.querySelector("[data-markdown-text-style]");
-    if (markdown) codexPlusUsageRecordVisibleOutput(turn, node.getAttribute("data-response-update-item"),
+    if (!turn?.turnId || turn.completedAt != null || document.hidden) return;
+    const selector = '[data-response-update-host="local"][data-response-update-item]:not([data-completed-response-item])';
+    const markdown = Array.from(document.querySelectorAll(`${selector} [data-markdown-text-style]`)).findLast((node) => {
+      const item = node.closest(selector);
+      return item?.getAttribute("data-response-update-thread") === turn.threadId &&
+        item.getAttribute("data-response-update-turn") === turn.turnId && node.getClientRects().length;
+    });
+    if (markdown) codexPlusUsageRecordVisibleOutput(turn,
+      markdown.closest(selector).getAttribute("data-response-update-item"),
       codexPlusUsageVisibleTokens(markdown.textContent || ""), now);
   }
 
@@ -1325,19 +1323,8 @@
       ? codexPlusUsageDecodeSpeed(output, duration) : null;
   }
 
-  function codexPlusUsageWallSpeed(turn) {
-    if (!turn.observedFromStart || turn.historySeeded || !turn.usageCoverageComplete
-        || !turn.usageSamples || turn.completedAt == null || turn.status !== "completed" || turn.pendingDecodeMs > 0) return null;
-    const wallMs = turn.completedAt - turn.startedAt;
-    if (wallMs < codexPlusUsageSpeedMinimumDecodeMs || turn.outputTokens < codexPlusUsageSpeedMinimumOutputTokens) return null;
-    return codexPlusUsageDecodeSpeed(turn.outputTokens, wallMs);
-  }
-
   function codexPlusUsageNeedsHistoryRefresh(turn) {
-    if (!turn) return false;
-    if (!(turn.usageSamples > 0) || !(turn.outputTokens > 0)) return true;
-    if (turn.historySeeded) return false;
-    return !turn.observedFromStart;
+    return !!turn && !codexPlusUsageState.historyTimings[turn.turnId]?.completed;
   }
 
   function codexPlusUsageAverageSpeed(calls) {
@@ -1354,14 +1341,12 @@
   }
 
   function codexPlusUsageSpeedText(snapshot, text) {
-    const speed = text.speed(codexPlusUsageDisplaySpeed(snapshot?.speed));
-    if (snapshot?.speedSource === "visible") return `${speed} · ${text.labels.visibleSpeedLabel}`;
-    return snapshot?.speedSource === "wall" ? `${speed} · ${text.labels.wallSpeedLabel}` : speed;
+    return text.speed(codexPlusUsageDisplaySpeed(snapshot?.speed));
   }
 
   function codexPlusUsageSpeedHint(snapshot, text) {
     if (snapshot?.speedSource === "visible") return text.labels.visibleSpeedHint;
-    return snapshot?.speedSource === "wall" ? text.labels.wallSpeedHint : text.labels.speedHint;
+    return snapshot?.speedSource === "recorded" ? text.labels.visibleSpeedHint : text.labels.speedHint;
   }
 
   function codexPlusUsageContextSnapshot(turn, liveContext) {
@@ -1416,9 +1401,15 @@
     const turnMs = Math.max(0, end - turn.startedAt);
     let decodeMs = turn.decodeMs;
     if (turn.decodeStartedAt != null) decodeMs += Math.max(0, Math.min(end, turn.lastDeltaAt ?? end) - turn.decodeStartedAt);
-    const intervals = turn.toolIntervals.slice();
-    for (const tool of turn.activeTools.values()) {
-      if (Number.isFinite(tool?.startedAt)) intervals.push([tool.startedAt, end]);
+    const timings = codexPlusUsageState.historyThreadId === turn.threadId ? codexPlusUsageState.historyTimings : {};
+    const recorded = Object.hasOwn(timings, turn.turnId) ? timings[turn.turnId] : null;
+    const authoritative = recorded?.completed && turn.completedAt != null;
+    const recordedTools = authoritative ? new Map(recorded.tools.map((tool) => [tool.id, tool])) : turn.recordedTools;
+    const intervals = authoritative ? [] : turn.toolIntervals.filter(([, , id]) => !recordedTools.has(id));
+    for (const tool of recordedTools.values()) intervals.push([tool.start, tool.end]);
+    const activeTools = authoritative ? [] : [...turn.activeTools].filter(([id]) => !recordedTools.has(id));
+    for (const [, tool] of activeTools) {
+      if (tool.key !== "hook" && Number.isFinite(tool?.startedAt)) intervals.push([tool.startedAt, end]);
     }
     const toolMs = codexPlusUsageMergedDuration(intervals);
     const ttftMs = turn.firstTokenAt == null ? null : codexPlusUsageClamp(turn.firstTokenAt - turn.startedAt, 0, turnMs);
@@ -1444,8 +1435,18 @@
         call.timed = true;
       }
     };
-    for (const detail of turn.toolDetails) addToolCall(detail, detail.endedAt);
-    for (const [id, tool] of turn.activeTools) addToolCall({ ...tool, id }, end);
+    for (const tool of recordedTools.values()) {
+      const kind = codexPlusUsageToolKind(tool);
+      if (kind.visible !== false) addToolCall({ ...kind, id: tool.id, startedAt: tool.start }, tool.end);
+    }
+    for (const detail of turn.toolDetails) {
+      if (detail.categoryKey === "hook" || (!authoritative && !recordedTools.has(detail.id))) {
+        addToolCall(detail, detail.endedAt);
+      }
+    }
+    if (!authoritative) {
+      for (const [id, tool] of activeTools) addToolCall({ ...tool, id }, end);
+    }
 
     const toolGroups = new Map();
     for (const call of toolCalls.values()) {
@@ -1472,20 +1473,31 @@
       turn,
       codexPlusUsageState.liveContextByThread.get(turn.threadId),
     );
+    const historyCalls = Object.values(timings).filter((entry) => entry.completed).flatMap((entry) => entry.speeds);
+    const calibrationCalls = historyCalls.filter((call) => call.units >= 200);
+    const calibration = calibrationCalls.length ? codexPlusUsageClamp(
+      calibrationCalls.reduce((sum, call) => sum + call.output, 0) /
+      calibrationCalls.reduce((sum, call) => sum + call.units, 0), 0.5, 1.5,
+    ) : 0.8;
+    const recordedCall = turn.completedAt != null ? recorded?.speeds.at(-1) : null;
+    const recordedSpeed = recordedCall ? codexPlusUsageDecodeSpeed(recordedCall.output, recordedCall.decodeMs) : null;
     const decodeSpeed = codexPlusUsageModelWindowSpeed(turn, end);
     const visibleSpeed = codexPlusUsageVisibleSpeed(turn, end);
-    const wallSpeed = decodeSpeed == null && visibleSpeed == null ? codexPlusUsageWallSpeed(turn) : null;
-    const settledAverage = codexPlusUsageAverageSpeed(codexPlusUsageThreadSettledCalls(turn));
+    const estimated = visibleSpeed == null ? null : visibleSpeed * calibration;
     const visibleAverage = codexPlusUsageState.threadVisibleTotals.get(turn.threadId);
-    const average = visibleAverage?.decodeMs >= codexPlusUsageSpeedMinimumDecodeMs &&
-      visibleAverage.output >= codexPlusUsageSpeedMinimumOutputTokens
-      ? codexPlusUsageDecodeSpeed(visibleAverage.output, visibleAverage.decodeMs) : null;
+    const nativeCalls = codexPlusUsageThreadSettledCalls(turn).filter((call) => !timings[call.turnId]?.speeds?.length);
+    const settledCalls = [...historyCalls, ...nativeCalls];
+    const activeEstimate = turn.completedAt == null && estimated != null && decodeSpeed == null
+      ? [{ ...turn.visibleTotals, output: turn.visibleTotals.output * calibration }] : [];
+    const average = settledCalls.length ? codexPlusUsageAverageSpeed([...settledCalls, ...activeEstimate])
+      : visibleAverage?.decodeMs >= codexPlusUsageSpeedMinimumDecodeMs && visibleAverage.output >= codexPlusUsageSpeedMinimumOutputTokens
+        ? codexPlusUsageDecodeSpeed(visibleAverage.output * calibration, visibleAverage.decodeMs) : null;
     return {
-      speed: turn.completedAt == null ? visibleSpeed ?? decodeSpeed : decodeSpeed ?? visibleSpeed ?? wallSpeed,
-      speedSource: visibleSpeed != null && (turn.completedAt == null || decodeSpeed == null) ? "visible"
-        : decodeSpeed != null ? "delta" : wallSpeed != null ? "wall" : null,
-      averageSpeed: settledAverage ?? average,
-      averageSource: settledAverage == null && average != null ? "visible" : null,
+      speed: recordedSpeed ?? decodeSpeed ?? estimated,
+      speedSource: recordedSpeed != null ? "recorded" : decodeSpeed != null ? "delta" : estimated != null ? "visible" : null,
+      averageSpeed: average,
+      averageSource: historyCalls.length && !activeEstimate.length ? "recorded"
+        : (activeEstimate.length || (!settledCalls.length && average != null)) ? "visible" : null,
       ttftMs,
       decodeMs,
       toolMs,
@@ -1596,7 +1608,6 @@
     turn.totalOutputSeen = null;
     turn.totalTokenSeen = null;
     turn.historySeeded = true;
-    turn.usageCoverageComplete = false;
     turn.timingBoundaryKnown = false;
     turn.latestTimingValid = false;
     turn.pendingDecodeMs = 0;
@@ -1608,7 +1619,7 @@
     turn.skipMatchingUsage = true;
     const latest = attempts[attempts.length - 1];
     if (latest.total > 0) turn.lastCallTokens = latest.total;
-    if (latest.contextTokens != null) turn.contextTokens = latest.contextTokens;
+    if (latest.total > 0 && turn.contextTokens == null) turn.contextTokens = latest.total;
     if (latest.contextWindow && latest.contextWindow > 0) turn.contextWindow = latest.contextWindow;
     if (!live || live.turnId !== turnId) {
       turn.startedAt = attempts[0].observedAt;
@@ -2686,11 +2697,19 @@
       return Promise.resolve(false);
     }
     codexPlusUsageState.liveContextFetchedAt.set(id, Date.now());
-    const promise = Promise.resolve(bridge("/thread-usage-live", { session_id: id }))
+    const turn = codexPlusUsageState.turns.get(id);
+    const needsTools = turn && turn.completedAt == null
+      && (turn.toolIntervals.some(([, , toolId]) => !turn.recordedTools.has(toolId))
+        || [...turn.activeTools].some(([toolId, tool]) => tool.key !== "hook" && !turn.recordedTools.has(toolId)));
+    const promise = Promise.resolve(bridge("/thread-usage-live", { session_id: id, turn_id: needsTools ? turn.turnId : undefined }))
       .then((result) => {
         if (codexPlusUsageState.disposed || result?.status !== "ok") return false;
+        const stillCurrent = codexPlusUsageState.turns.get(id) === turn;
+        if (needsTools && turn && stillCurrent && Array.isArray(result.tools)) {
+          turn.recordedTools = new Map(result.tools.map((tool) => [tool.id, tool]));
+        }
         const live = codexPlusUsageLatestLiveContext(result.events);
-        if (!live) return false;
+        if (!live) return needsTools && stillCurrent;
         const previous = codexPlusUsageState.liveContextByThread.get(id) || {};
         codexPlusUsageState.liveContextByThread.set(id, {
           contextTokens: live.contextTokens ?? previous.contextTokens,
@@ -2698,8 +2717,7 @@
         });
         codexPlusUsageTrimMap(codexPlusUsageState.liveContextByThread, codexPlusUsageMaxTurns, id);
         codexPlusUsageTrimMap(codexPlusUsageState.liveContextFetchedAt, codexPlusUsageMaxTurns, id);
-        const turn = codexPlusUsageState.turns.get(id);
-        if (turn) {
+        if (turn && stillCurrent) {
           if (live.contextTokens != null) turn.contextTokens = live.contextTokens;
           if (live.contextWindow > 0) turn.contextWindow = live.contextWindow;
         }
@@ -2754,7 +2772,7 @@
     const seen = new Set();
     let partial = false;
     for (const row of Array.isArray(rows) ? rows : []) {
-      const role = row?.session_role === "subagent" ? "agent" : row?.session_role === "main" ? "main" : "";
+      const role = row?.session_role === "subagent" ? "agent" : row?.session_role === "main" ? "main" : "unknown";
       const model = typeof row?.model === "string" ? row.model.trim() : "";
       const input = Number(row?.in);
       const cached = Number(row?.cache_read);
@@ -2764,11 +2782,7 @@
         partial = true;
         continue;
       }
-      if (!role || !model) {
-        // 角色或模型缺失时不能猜；有量的部分按不完整处理，零量的错误请求可以忽略。
-        if (total > 0) partial = true;
-        continue;
-      }
+      // 角色或模型缺失时不能猜；保留带用量的记录，零量的错误请求可以忽略。
       if (total <= 0) continue;
       // req 是路由名（同一会话会重复），去重必须用每次调用唯一的 route_id。
       const key = row?.route_id == null ? (row?.response_id == null ? "" : String(row.response_id)) : String(row.route_id);
@@ -2838,6 +2852,7 @@
           ? codexPlusUsageState.historySamples
           : [];
         codexPlusUsageState.historyThreadId = threadId;
+        codexPlusUsageState.historyTimings = result?.turns || {};
         // shortcut: /thread-usage-history 只返回最新 rollout 分段，完整分段历史需宿主提供接口。
         // 分段会随压缩切换，整体替换会让已经统计到的调用次数回落，所以只并集累积。
         codexPlusUsageState.historySamples = codexPlusUsageMergeHistorySamples(
@@ -3519,17 +3534,18 @@
     else if (!attribution || attribution.status !== "available" || !attribution.rows.length) addNotice(labels.modelUnavailable);
     if (attribution?.status === "available") {
       // 与上方用量行同样的排版：左侧名称、右侧数字，一行到底；子代理只加一个缩进箭头。
-      const rows = [...attribution.rows].sort((a, b) => (a.role === b.role
-        ? b.total - a.total
-        : a.role === "main" ? -1 : 1));
+      const roles = { main: 0, agent: 1, unknown: 2 };
+      const rows = [...attribution.rows].sort((a, b) => roles[a.role] - roles[b.role] || b.total - a.total);
       for (const item of rows) {
         const row = document.createElement("div");
         row.className = "codex-plus-throughput-model-row";
         const name = document.createElement("span");
         name.className = "codex-plus-throughput-model-name";
         const modelName = item.model || labels.modelUnknown;
-        const roleLabel = item.role === "main" ? labels.modelMain : labels.modelAgent;
-        name.textContent = (item.role === "main" ? "" : "↳ ") + modelName;
+        const roleLabel = item.role === "main" ? labels.modelMain
+          : item.role === "agent" ? labels.modelAgent : labels.modelUnknownRole;
+        name.textContent = item.role === "unknown" ? `${roleLabel} · ${modelName}`
+          : (item.role === "main" ? "" : "↳ ") + modelName;
         name.title = roleLabel + " · " + modelName;
         name.setAttribute("aria-label", name.title);
         const value = document.createElement("span");
@@ -3668,12 +3684,7 @@
   }
 
   function codexPlusUsageChartAxisMax(calls) {
-    // shortcut: 刻度只跟最近 20 次走，近期用量骤降时更早的柱会顶格；需要全窗口稳健定档时再升级。
-    const tokens = (Array.isArray(calls) ? calls : [])
-      .map((item) => Number(item?.tokens))
-      .filter((value) => Number.isFinite(value) && value > 0)
-      .slice(-codexPlusUsageChartAxisWindow);
-    return tokens.length ? Math.max(...tokens) : 0;
+    return calls.reduce((maximum, item) => Math.max(maximum, item.tokens), 0);
   }
 
   function codexPlusUsageChartScale(value) {
@@ -3743,7 +3754,7 @@
       const item = renderedCalls[index] || null;
       const ref = parts.bars[index];
       const height = item && item.tokens > 0
-        ? Math.min(100, Math.max(2, Math.round(item.tokens / scale.top * 90)))
+        ? item.tokens / scale.top * 100
         : 0;
       ref.stick.style.height = height + "%";
       const classes = ["codex-plus-throughput-bar-col"];
@@ -3773,9 +3784,8 @@
     parts.value.title = codexPlusUsageSpeedHint(snapshot, text);
     parts.averageValue.textContent = snapshot?.averageSpeed == null
       ? unavailable
-      : text.speed(codexPlusUsageDisplaySpeed(snapshot.averageSpeed)) +
-        (snapshot.averageSource === "visible" ? ` · ${text.labels.visibleSpeedLabel}` : "");
-    parts.averageValue.title = snapshot?.averageSource === "visible" ? text.labels.visibleSpeedHint : text.labels.averageSpeedHint;
+      : text.speed(codexPlusUsageDisplaySpeed(snapshot.averageSpeed));
+    parts.averageValue.title = snapshot?.averageSource ? text.labels.visibleSpeedHint : text.labels.averageSpeedHint;
     const context = codexPlusUsageContextSnapshot(
       codexPlusUsageState.turns.get(codexPlusUsageState.threadId),
       codexPlusUsageState.liveContextByThread.get(codexPlusUsageState.threadId),
@@ -4123,6 +4133,7 @@
         codexPlusUsageState.tokenExpanded = false;
         codexPlusUsageState.range = "task";
         codexPlusUsageState.historyThreadId = "";
+        codexPlusUsageState.historyTimings = {};
         codexPlusUsageState.historySamples = [];
         codexPlusUsageState.historyFetchedAt = 0;
         codexPlusUsageState.historyLoading = false;
@@ -4223,11 +4234,9 @@
     }
     const liveUsageRange = !codexPlusUsageState.popover?.hidden;
     if (placement && liveUsageRange) void codexPlusUsageRefreshGlobalUsage();
-    codexPlusUsageSchedule(liveUsageRange
-      ? codexPlusUsageMagpieRefreshMs
-      : turn && turn.completedAt == null && !document.hidden
-        ? codexPlusUsageActiveTickMs
-        : codexPlusUsageIdleTickMs);
+    codexPlusUsageSchedule(turn && turn.completedAt == null && !document.hidden
+      ? codexPlusUsageActiveTickMs
+      : liveUsageRange ? codexPlusUsageMagpieRefreshMs : codexPlusUsageIdleTickMs);
   }
 
   codexPlusUsageInstallStyle();
@@ -4295,6 +4304,7 @@
       codexPlusUsageState.node?.remove();
       codexPlusUsageState.popover?.remove();
       codexPlusUsageState.turns.clear();
+      codexPlusUsageState.historyTimings = {};
       codexPlusUsageState.threadSettledCalls.clear();
       codexPlusUsageState.threadVisibleTotals.clear();
       codexPlusUsageState.liveContextByThread.clear();

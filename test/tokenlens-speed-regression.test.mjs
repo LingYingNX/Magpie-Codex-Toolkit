@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import vm from "node:vm";
 import test from "node:test";
+import { readThreadTelemetry } from "../hosts/tokenlens/standalone/rollout-history.mjs";
 
 // Execute the production closure up to its DOM installation, exposing only the functions under test.
 function loadTokenLens(previousRuntime) {
@@ -14,6 +17,8 @@ function loadTokenLens(previousRuntime) {
       create: codexPlusUsageCreateTurn, event: codexPlusUsageApplyEvent,
       snapshot: codexPlusUsageTurnSnapshot, display: codexPlusUsageDisplaySpeed,
       visible: codexPlusUsageRecordVisibleOutput, visibleTokens: codexPlusUsageVisibleTokens,
+      chartScale: codexPlusUsageChartScale, chartMax: codexPlusUsageChartAxisMax,
+      attribution: codexPlusUsageAttributionFromMagpieRows,
       seed: codexPlusUsageSeedHistoryTurn, state: codexPlusUsageState,
       version: codexPlusUsageVersion, speedText: codexPlusUsageSpeedText,
       speedHint: codexPlusUsageSpeedHint, text: codexPlusUsageText,
@@ -108,7 +113,7 @@ test("tool execution and message completion delay do not inflate or shrink delta
   assert.equal(snapshot.toolMs, 8000);
 });
 
-test("missing deltas use labeled completed-turn wall time only when usage coverage is complete", () => {
+test("missing timing keeps speed unavailable even after a complete turn with tool waits", () => {
   const api = loadTokenLens();
   const turn = api.create("thread-wall", "turn-wall", 1000);
   start(api, turn);
@@ -119,19 +124,10 @@ test("missing deltas use labeled completed-turn wall time only when usage covera
   notify(api, turn, 10000, 900, 1500, 100, 200);
   api.event(turn, "turn/completed", { turn: { durationMs: 10000, status: "completed" } }, 11000);
   const snapshot = api.snapshot(turn, 11000);
-  assert.equal(snapshot.speed, 150);
-  assert.equal(snapshot.speedSource, "wall");
-  assert.match(api.speedText(snapshot, api.text()), /≈150 tok\/s · 整轮/);
-  assert.match(api.speedHint(snapshot, api.text()), /含等待和工具耗时/);
+  assert.equal(snapshot.speed, null);
+  assert.equal(snapshot.speedSource, null);
+  assert.equal(api.speedText(snapshot, api.text()), "-- tok/s");
   assert.equal(snapshot.averageSpeed, null);
-  turn.historySeeded = true;
-  assert.equal(api.snapshot(turn, 11000).speed, null);
-  turn.historySeeded = false;
-  turn.observedFromStart = false;
-  assert.equal(api.snapshot(turn, 11000).speed, null);
-  turn.observedFromStart = true;
-  turn.usageCoverageComplete = false;
-  assert.equal(api.snapshot(turn, 11000).speed, null);
 });
 
 test("visible output updates live and average speed before usage settles", () => {
@@ -145,8 +141,9 @@ test("visible output updates live and average speed before usage settles", () =>
   let snapshot = api.snapshot(turn, 4000);
   assert.equal(snapshot.completed, false);
   assert.equal(snapshot.speedSource, "visible");
-  assert.equal(snapshot.speed, 50);
-  assert.equal(snapshot.averageSpeed, 50);
+  assert.equal(snapshot.speed, 40);
+  assert.equal(snapshot.averageSpeed, 40);
+  assert.equal(api.speedText(snapshot, api.text()), "≈40 tok/s");
   assert.equal(snapshot.averageSource, "visible");
   api.visible(turn, "item-1", 150, 8000);
   assert.equal(api.snapshot(turn, 8000).speed, null);
@@ -154,17 +151,79 @@ test("visible output updates live and average speed before usage settles", () =>
   assert.equal(api.snapshot(turn, 9000).speed, null, "a batch after a gap starts a new baseline");
   api.visible(turn, "item-1", 480, 10000);
   snapshot = api.snapshot(turn, 10000);
-  assert.equal(snapshot.speed, 30);
-  assert.equal(snapshot.averageSpeed, 130 / 3);
+  assert.equal(snapshot.speed, 24);
+  assert.equal(snapshot.averageSpeed, 104 / 3);
   const next = api.create("visible-thread", "turn-2", 11000);
-  assert.equal(api.snapshot(next, 11000).averageSpeed, 130 / 3);
+  assert.equal(api.snapshot(next, 11000).averageSpeed, 104 / 3);
+});
+
+test("rollout context, measured text speed and merged tool intervals reconcile on completion", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tokenlens-telemetry-"));
+  const file = path.join(home, "rollout-thread-telemetry.jsonl");
+  t.after(() => { fs.unlinkSync(file); fs.rmdirSync(home); });
+  const scope = { turn_id: "turn-one", thread_id: "thread-telemetry" };
+  const event = (type, fields, at) => ({
+    type: "event_msg", timestamp: new Date(at).toISOString(), payload: { ...scope, type, ...fields },
+  });
+  const item = (type, id, start, end, extra = {}) => event("item_completed", {
+    started_at_ms: start, completed_at_ms: end, item: { type, id, ...extra },
+  }, end);
+  const entries = [
+    item("CommandExecution", "a", 1000, 4000), item("McpToolCall", "b", 2000, 5000),
+    item("AgentMessage", "text", 6000, 9000, { content: [{ text: "字".repeat(300) }] }),
+    { type: "token_usage_record", timestamp: new Date(9001).toISOString(), payload: {
+      ...scope, response_id: "response", usage: { input_tokens: 6000, output_tokens: 260, reasoning_output_tokens: 20, total_tokens: 6260 },
+    } },
+    event("token_count", { info: { model_context_window: 20000, last_token_usage: { total_tokens: 6260 },
+      total_token_usage: { total_tokens: 90000 } } }, 9002),
+    event("task_complete", {}, 9003),
+  ];
+  fs.writeFileSync(file, entries.map((entry) => JSON.stringify(entry)).join("\n"));
+  const data = await readThreadTelemetry("thread-telemetry", { sessionsRoot: home });
+  assert.equal(data.context.total_tokens, 6260);
+  assert.equal(data.context.context_window, 20000);
+  assert.equal((await readThreadTelemetry("other-thread", { sessionsRoot: home })).context, null);
+  const api = loadTokenLens();
+  api.state.historyThreadId = "thread-telemetry";
+  api.state.historyTimings = data.turns;
+  const turn = api.create("thread-telemetry", "turn-one", 1000);
+  turn.completedAt = 9003;
+  let snapshot = api.snapshot(turn, 9003);
+  assert.equal(snapshot.toolMs, 4000);
+  assert.equal(snapshot.speed, 80);
+  assert.equal(snapshot.averageSpeed, 80);
+  const active = api.create("thread-telemetry", "turn-two", 10000);
+  start(api, active);
+  api.event(active, "item/started", { item: { type: "commandExecution", id: "c" } }, 10100);
+  active.recordedTools.set("c", { id: "c", type: "CommandExecution", start: 10100, end: 10800 });
+  api.event(active, "hook/started", { run: { id: "hook" } }, 10800);
+  api.event(active, "hook/completed", { run: { id: "hook", durationMs: 100 } }, 10900);
+  assert.equal(api.snapshot(active, 12000).toolMs, 700);
+  assert.equal(api.snapshot(active, 12000).toolDetails.find((detail) => detail.categoryKey === "hook").durationMs, 100);
+  api.visible(active, "text", 50, 11000);
+  api.visible(active, "text", 200, 12000);
+  snapshot = api.snapshot(active, 12000);
+  assert.equal(snapshot.speed, 120);
+  assert.equal(snapshot.averageSpeed, 90);
+});
+
+test("chart scale includes older visible spikes and attribution retains unknown roles", () => {
+  const api = loadTokenLens();
+  const chart = [{ tokens: 345769 }, ...Array.from({ length: 25 }, () => ({ tokens: 55000 }))];
+  assert.equal(api.chartScale(api.chartMax(chart)).top, 400000);
+  const attribution = api.attribution([
+    { route_id: 1, session_role: "main", model: "model", in: 10, out: 20 },
+    { route_id: 2, session_role: "unknown", model: "model", cache_read: 150, out: 3 },
+    { route_id: 2, session_role: "unknown", model: "model", cache_read: 150, out: 3 },
+  ], "thread-one");
+  assert.equal(attribution.rows.find((row) => row.role === "unknown").total, 153);
 });
 
 test("a newly attached TokenLens disposes the previous runtime before installing its sync hook", () => {
   let disposed = 0;
-  const api = loadTokenLens({ version: 45, dispose() { disposed++; } });
+  const api = loadTokenLens({ version: 49, dispose() { disposed++; } });
   assert.equal(disposed, 1);
-  assert.equal(api.version, 46);
+  assert.equal(api.version, 50);
 });
 
 test("standalone host activates the current version over a styled older runtime and skips the matching version", async () => {
@@ -179,13 +238,13 @@ test("standalone host activates the current version over a styled older runtime 
   const queries = [];
   const cdp = { async evaluate(expression) {
     queries.push(expression);
-    if (queries.length === 1) return { runtime: true, version: 45, style: true };
+    if (queries.length === 1) return { runtime: true, version: 49, style: true };
   } };
   assert.equal(await activate(cdp), true);
   assert.match(queries[0], /__codexPlusThroughputStatusLineRuntime\?\.version/);
   assert.equal(queries[1], adapter + "\n" + plugin);
   queries.length = 0;
-  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 46, style: true }; };
+  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 50, style: true }; };
   assert.equal(await activate(cdp), false);
   assert.equal(queries.length, 1);
 });

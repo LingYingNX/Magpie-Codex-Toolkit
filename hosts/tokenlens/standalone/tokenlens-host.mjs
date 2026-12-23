@@ -10,8 +10,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readThreadUsageHistory } from "./rollout-history.mjs";
-import { readRolloutUsageAttribution } from "./rollout-history.mjs";
+import { readThreadTelemetry, readRolloutUsageAttribution } from "./rollout-history.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.dirname(here);
@@ -419,22 +418,18 @@ async function handleHostCall(cdp, rawPayload) {
       if (args?.attribution_only) {
         payload = { attribution: await readLimitedAttribution(sessionId) };
       } else {
-        payload = { history: await readThreadUsageHistory(sessionId) };
+        payload = await readThreadTelemetry(sessionId);
       }
     } else if (route === "/thread-usage-live") {
       // 页面刚刷新时官方还没推任何用量事件，用历史最后一条兜底。
-      const history = await readThreadUsageHistory(String(args?.session_id || ""));
-      const last = history[history.length - 1];
+      const { context, turns } = await readThreadTelemetry(String(args?.session_id || ""));
+      const turnId = String(args?.turn_id || "");
       payload = {
         status: "ok",
-        events: last
-          ? [{
-            // 上下文占用是「单次调用的 token 数」，不是线程累计量。
-            // 用累计量会让占用率直接顶到 100%。
-            total_tokens: Number(last.usage?.total_tokens || 0),
-            context_window: Number(last.usage?.contextLimit || 0),
-          }]
-          : [],
+        // 上下文占用是「单次调用的 token 数」，不是线程累计量。
+        // 用累计量会让占用率直接顶到 100%。
+        events: context ? [context] : [],
+        tools: Object.hasOwn(turns, turnId) ? turns[turnId].tools : undefined,
       };
     } else {
       payload = { error: "standalone: 不支持的宿主路由 " + route };

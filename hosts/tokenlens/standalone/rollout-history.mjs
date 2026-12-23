@@ -229,8 +229,8 @@ export async function readRolloutUsageAttribution(threadId, options = {}) {
   return result;
 }
 
-export async function readThreadUsageHistory(threadId, options = {}) {
-  if (!threadId) return [];
+export async function readThreadTelemetry(threadId, options = {}) {
+  if (!threadId) return { history: [], context: null, turns: {} };
   const sessionsRoot = options.sessionsRoot || defaultSessionsRoot;
   const files = await collectRolloutFiles(threadId, sessionsRoot);
 
@@ -260,14 +260,45 @@ export async function readThreadUsageHistory(threadId, options = {}) {
   // 第二遍：取单次调用量。
   const rows = [];
   const seen = new Set();
+  const turns = new Map();
+  const pendingText = new Map();
+  let context = null;
   for (const text of contents) {
     for (const line of text.split(/\r?\n/)) {
-      if (!line.includes("token_usage_record")) continue;
+      if (!/token_usage_record|token_count|item_completed|task_complete/.test(line)) continue;
       let entry;
       try {
         entry = JSON.parse(line);
       } catch {
         continue;
+      }
+      const p = entry.payload;
+      if (!p || (p.thread_id && p.thread_id !== threadId)) continue;
+      const window = parseContextWindow(entry);
+      const tokens = p.info?.last_token_usage?.total_tokens;
+      if (window && Number.isFinite(tokens) && (!context || entry.timestamp >= context.at)) {
+        context = { total_tokens: tokens, context_window: window, at: entry.timestamp };
+      }
+      const turnId = String(p.turn_id || "");
+      let turn = turns.get(turnId);
+      if (turnId && !turn) {
+        turn = { completed: false, tools: new Map(), speeds: [] };
+        turns.set(turnId, turn);
+      }
+      if (entry.type === "event_msg" && p.type === "task_complete" && turn) turn.completed = true;
+      if (entry.type === "event_msg" && p.type === "item_completed" && turn && p.item?.id) {
+        const { started_at_ms: start, completed_at_ms: end, item } = p;
+        if (Number.isFinite(start) && end > start) {
+          if (item.type === "AgentMessage") {
+            const content = Array.isArray(item.content) ? item.content.map((part) => part.text || "").join("") : "";
+            // Use the same text units as the renderer; only numeric calibration data leaves the host.
+            const han = content.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0;
+            const units = han + (Array.from(content.replace(/\s/gu, "")).length - han) / 4;
+            pendingText.set(turnId, pendingText.has(turnId) ? null : { end, decodeMs: end - start, units });
+          } else if (!["Plan", "Reasoning", "UserMessage", "HookPrompt", "FunctionCallOutput"].includes(item.type)) {
+            turn.tools.set(item.id, { id: item.id, type: item.type, name: item.tool || item.name, start, end });
+          }
+        }
       }
       const row = parseUsageRecord(entry, contextWindow);
       if (!row) continue;
@@ -279,6 +310,14 @@ export async function readThreadUsageHistory(threadId, options = {}) {
         : [row.turn_id, row.observed_at, row.usage.total_tokens, row.usage.output_tokens].join("|");
       if (seen.has(key)) continue;
       seen.add(key);
+      const measured = pendingText.get(turnId);
+      pendingText.delete(turnId);
+      const delay = measured ? Date.parse(row.observed_at) - measured.end : Infinity;
+      const reasoning = p.usage?.reasoning_output_tokens;
+      const output = Number.isFinite(reasoning) ? row.usage.output_tokens - reasoning : null;
+      if (turn && measured?.units > 0 && delay >= 0 && delay <= 2000 && output >= 30 && measured.decodeMs >= 1000) {
+        turn.speeds.push({ output, decodeMs: measured.decodeMs, units: measured.units });
+      }
       rows.push({
         observed_at: row.observed_at,
         turn_id: row.turn_id,
@@ -287,5 +326,15 @@ export async function readThreadUsageHistory(threadId, options = {}) {
     }
   }
   rows.sort((a, b) => Date.parse(a.observed_at) - Date.parse(b.observed_at));
-  return rows;
+  return {
+    history: rows,
+    context,
+    turns: Object.fromEntries([...turns].slice(-200).map(([id, turn]) => [
+      id, { ...turn, tools: [...turn.tools.values()] },
+    ])),
+  };
+}
+
+export async function readThreadUsageHistory(threadId, options = {}) {
+  return (await readThreadTelemetry(threadId, options)).history;
 }

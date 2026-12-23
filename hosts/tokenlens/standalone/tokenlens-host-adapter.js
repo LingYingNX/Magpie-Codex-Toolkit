@@ -11,8 +11,8 @@
  * tokenlens.js 的 appServices 解析器已能在官方 Codex 里找到 httpFetch。
  */
 (() => {
-  if (window.__tokenlensStandalone) return;
-  window.__tokenlensStandalone = true;
+  if (window.__tokenlensStandalone === 3) return;
+  window.__tokenlensStandalone = 3;
 
   const hostCalls = new Map();
   let nextHostId = 0;
@@ -58,27 +58,27 @@
 
   // 实时上下文：官方 Codex 直接把 thread/tokenUsage/updated 推给 renderer，
   // 这里记下最近一次的用量，/thread-usage-live 直接回答，不用再问宿主。
-  let liveUsage = null;
+  const liveUsage = new Map();
 
   const rememberUsage = (payload) => {
     const usage = payload?.tokenUsage || payload?.token_usage;
-    if (!usage) return;
-    const total = usage.total || usage;
-    const last = usage.last || total;
+    const threadId = String(payload?.threadId ?? payload?.thread_id ?? "").replace(/^local:/, "");
+    if (!threadId || !usage?.last) return;
+    const last = usage.last;
     // 上下文占用取「本次调用」的 token 数（last），不是线程累计量（total）。
     // 用累计量会让占用率直接顶到 100%。
     const contextTokens = Number(last?.totalTokens ?? last?.total_tokens);
     const contextWindow = Number(usage.modelContextWindow ?? usage.model_context_window);
-    if (!Number.isFinite(contextTokens) && !Number.isFinite(contextWindow)) return;
-    liveUsage = {
-      totalTokens: Number.isFinite(contextTokens) ? contextTokens : null,
-      contextWindow: Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : null,
-    };
+    if (!Number.isFinite(contextTokens) || !(contextWindow > 0)) return;
+    liveUsage.delete(threadId);
+    liveUsage.set(threadId, { total_tokens: contextTokens, context_window: contextWindow, at: Date.now() });
+    if (liveUsage.size > 100) liveUsage.delete(liveUsage.keys().next().value);
   };
 
   window.addEventListener("message", (event) => {
     const data = event?.data;
     if (data?.type !== "mcp-notification") return;
+    if (data.hostId && data.hostId !== "local") return;
     if (data.method !== "thread/tokenUsage/updated") return;
     rememberUsage(data.params || {});
   }, true);
@@ -88,23 +88,16 @@
       return Promise.resolve({ codexAppUsageStatusLine: true });
     }
     if (name === "/thread-usage-live") {
-      if (liveUsage) {
+      const saved = liveUsage.get(String(args?.session_id ?? "").replace(/^local:/, ""));
+      if (saved && Date.now() - saved.at < 4000 && !args?.turn_id) {
         return Promise.resolve({
           status: "ok",
-          events: [{ total_tokens: liveUsage.totalTokens, context_window: liveUsage.contextWindow }],
+          events: [saved],
         });
       }
       // 页面刚刷新时还没收到任何用量事件，live 上下文是空的。
       // 回落到宿主的历史路由取最后一条：那是线程最后的上下文占用与窗口。
-      return callHost("/thread-usage-live", args).then((result) => {
-        if (result?.status === "ok" && Array.isArray(result.events) && result.events.length) {
-          liveUsage = {
-            totalTokens: Number(result.events[result.events.length - 1]?.total_tokens) || null,
-            contextWindow: Number(result.events[result.events.length - 1]?.context_window) || null,
-          };
-        }
-        return result;
-      });
+      return callHost("/thread-usage-live", args);
     }
     if (name === "/thread-usage-history") {
       return callHost(name, args);
@@ -112,7 +105,7 @@
     return Promise.reject(new Error("standalone: 不支持的宿主路由 " + name));
   };
 
-  window.codexPlus = window.codexPlus || {
+  if (!window.codexPlus || window.codexPlus.version === "standalone-official-codex") window.codexPlus = {
     version: "standalone-official-codex",
     call: (name, args) => route(name, args),
     onCleanup() {},
