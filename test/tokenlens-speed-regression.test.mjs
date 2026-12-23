@@ -16,7 +16,9 @@ function loadTokenLens(previousRuntime) {
     globalThis.testApi = {
       create: codexPlusUsageCreateTurn, event: codexPlusUsageApplyEvent,
       snapshot: codexPlusUsageTurnSnapshot, display: codexPlusUsageDisplaySpeed,
-      visible: codexPlusUsageRecordVisibleOutput, visibleTokens: codexPlusUsageVisibleTokens,
+      visible: (turn, item, units, at, han = units) =>
+        codexPlusUsageRecordVisibleOutput(turn, item, { units, han }, at),
+      visibleTokens: codexPlusUsageVisibleTokens,
       chartScale: codexPlusUsageChartScale, chartMax: codexPlusUsageChartAxisMax,
       attribution: codexPlusUsageAttributionFromMagpieRows,
       seed: codexPlusUsageSeedHistoryTurn, state: codexPlusUsageState,
@@ -134,16 +136,16 @@ test("visible output updates live and average speed before usage settles", () =>
   const api = loadTokenLens();
   const turn = api.create("visible-thread", "turn-1", 1000);
   start(api, turn);
-  assert.equal(api.visibleTokens("海边 abcd"), 3);
+  assert.equal(api.visibleTokens("海边 abcd").units, 3);
   api.visible(turn, "item-1", 50, 2000);
   api.visible(turn, "item-1", 90, 3000);
   api.visible(turn, "item-1", 150, 4000);
   let snapshot = api.snapshot(turn, 4000);
   assert.equal(snapshot.completed, false);
   assert.equal(snapshot.speedSource, "visible");
-  assert.equal(snapshot.speed, 40);
-  assert.equal(snapshot.averageSpeed, 40);
-  assert.equal(api.speedText(snapshot, api.text()), "≈40 tok/s");
+  assert.equal(snapshot.speed, 37);
+  assert.equal(snapshot.averageSpeed, 37);
+  assert.equal(api.speedText(snapshot, api.text()), "≈37 tok/s");
   assert.equal(snapshot.averageSource, "visible");
   api.visible(turn, "item-1", 150, 8000);
   assert.equal(api.snapshot(turn, 8000).speed, null);
@@ -151,10 +153,29 @@ test("visible output updates live and average speed before usage settles", () =>
   assert.equal(api.snapshot(turn, 9000).speed, null, "a batch after a gap starts a new baseline");
   api.visible(turn, "item-1", 480, 10000);
   snapshot = api.snapshot(turn, 10000);
-  assert.equal(snapshot.speed, 24);
-  assert.equal(snapshot.averageSpeed, 104 / 3);
+  assert.equal(snapshot.speed, 22.2);
+  assert.equal(snapshot.averageSpeed, 130 * 0.74 / 3);
   const next = api.create("visible-thread", "turn-2", 11000);
-  assert.equal(api.snapshot(next, 11000).averageSpeed, 104 / 3);
+  assert.equal(api.snapshot(next, 11000).averageSpeed, null);
+});
+
+test("a tool breaks the output window without resetting the current turn average", () => {
+  const api = loadTokenLens();
+  const turn = api.create("tool-thread", "turn-1", 1000);
+  start(api, turn);
+  api.visible(turn, "text-1", 100, 2000, 0);
+  api.visible(turn, "text-1", 175, 3000, 0);
+  assert.equal(api.snapshot(turn, 3000).averageSpeed, 81);
+  api.event(turn, "item/started", { item: { type: "commandExecution", id: "tool" } }, 3100);
+  assert.equal(api.snapshot(turn, 3200).speed, null);
+  assert.equal(api.snapshot(turn, 3200).averageSpeed, 81);
+  api.event(turn, "item/completed", { item: { type: "commandExecution", id: "tool" } }, 4200);
+  api.visible(turn, "text-2", 50, 4500, 0);
+  api.visible(turn, "text-2", 150, 5500, 0);
+  assert.equal(api.snapshot(turn, 5500).speed, 108);
+  assert.equal(api.snapshot(turn, 5500).averageSpeed, 94.5);
+  const next = api.create("tool-thread", "turn-2", 6000);
+  assert.equal(api.snapshot(next, 6000).averageSpeed, null);
 });
 
 test("rollout context, measured text speed and merged tool intervals reconcile on completion", async (t) => {
@@ -177,11 +198,17 @@ test("rollout context, measured text speed and merged tool intervals reconcile o
     event("token_count", { info: { model_context_window: 20000, last_token_usage: { total_tokens: 6260 },
       total_token_usage: { total_tokens: 90000 } } }, 9002),
     event("task_complete", {}, 9003),
+    item("AgentMessage", "mixed", 10000, 12000, { content: [{ text: "text ".repeat(80) }] }),
+    { type: "response_item", timestamp: new Date(12001).toISOString(), payload: { type: "function_call" } },
+    { type: "token_usage_record", timestamp: new Date(12002).toISOString(), payload: {
+      ...scope, response_id: "mixed-response", usage: { output_tokens: 160, reasoning_output_tokens: 0, total_tokens: 160 },
+    } },
   ];
   fs.writeFileSync(file, entries.map((entry) => JSON.stringify(entry)).join("\n"));
   const data = await readThreadTelemetry("thread-telemetry", { sessionsRoot: home });
   assert.equal(data.context.total_tokens, 6260);
   assert.equal(data.context.context_window, 20000);
+  assert.equal(data.turns["turn-one"].speeds.length, 1);
   assert.equal((await readThreadTelemetry("other-thread", { sessionsRoot: home })).context, null);
   const api = loadTokenLens();
   api.state.historyThreadId = "thread-telemetry";
@@ -194,6 +221,7 @@ test("rollout context, measured text speed and merged tool intervals reconcile o
   assert.equal(snapshot.averageSpeed, 80);
   const active = api.create("thread-telemetry", "turn-two", 10000);
   start(api, active);
+  assert.equal(api.snapshot(active, 10000).averageSpeed, null);
   api.event(active, "item/started", { item: { type: "commandExecution", id: "c" } }, 10100);
   active.recordedTools.set("c", { id: "c", type: "CommandExecution", start: 10100, end: 10800 });
   api.event(active, "hook/started", { run: { id: "hook" } }, 10800);
@@ -204,7 +232,7 @@ test("rollout context, measured text speed and merged tool intervals reconcile o
   api.visible(active, "text", 200, 12000);
   snapshot = api.snapshot(active, 12000);
   assert.equal(snapshot.speed, 120);
-  assert.equal(snapshot.averageSpeed, 90);
+  assert.equal(snapshot.averageSpeed, 120);
 });
 
 test("chart scale includes older visible spikes and attribution retains unknown roles", () => {
@@ -221,9 +249,9 @@ test("chart scale includes older visible spikes and attribution retains unknown 
 
 test("a newly attached TokenLens disposes the previous runtime before installing its sync hook", () => {
   let disposed = 0;
-  const api = loadTokenLens({ version: 49, dispose() { disposed++; } });
+  const api = loadTokenLens({ version: 51, dispose() { disposed++; } });
   assert.equal(disposed, 1);
-  assert.equal(api.version, 50);
+  assert.equal(api.version, 52);
 });
 
 test("standalone host activates the current version over a styled older runtime and skips the matching version", async () => {
@@ -238,13 +266,13 @@ test("standalone host activates the current version over a styled older runtime 
   const queries = [];
   const cdp = { async evaluate(expression) {
     queries.push(expression);
-    if (queries.length === 1) return { runtime: true, version: 49, style: true };
+    if (queries.length === 1) return { runtime: true, version: 51, style: true };
   } };
   assert.equal(await activate(cdp), true);
   assert.match(queries[0], /__codexPlusThroughputStatusLineRuntime\?\.version/);
   assert.equal(queries[1], adapter + "\n" + plugin);
   queries.length = 0;
-  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 50, style: true }; };
+  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 52, style: true }; };
   assert.equal(await activate(cdp), false);
   assert.equal(queries.length, 1);
 });

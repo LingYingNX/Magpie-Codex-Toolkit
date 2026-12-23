@@ -58,7 +58,7 @@
   const codexPlusUsageStatusLineId = "codex-plus-throughput-statusline";
   const codexPlusUsagePopoverId = "codex-plus-throughput-popover";
   const codexPlusUsageStyleId = "codex-plus-throughput-statusline-style";
-  const codexPlusUsageVersion = 50;
+  const codexPlusUsageVersion = 52;
   const codexPlusUsageThemeKey = "tokenlens-theme";
   const codexPlusUsageGlobalApiKey = "__codexDailyTokenUsage";
   const codexPlusUsageDailyLedgerKey = "tokenlens-daily-usage";
@@ -76,7 +76,7 @@
   const codexPlusUsageMagpieRefreshMs = 2000;
   const codexPlusUsageMagpieRetryMaxMs = 30000;
   const codexPlusUsageMagpieTimeoutMs = 3000;
-  const codexPlusUsageActiveTickMs = 1000;
+  const codexPlusUsageActiveTickMs = 500;
   const codexPlusUsageIdleTickMs = 4000;
   const codexPlusUsageLiveContextRefreshMs = 2000;
   const codexPlusUsageMaxTurns = 32;
@@ -116,8 +116,6 @@
     popoverParts: null,
     threadId: "",
     turns: new Map(),
-    threadSettledCalls: new Map(),
-    threadVisibleTotals: new Map(),
     historyTimings: {},
     liveContextByThread: new Map(),
     liveContextFetchedAt: new Map(),
@@ -254,7 +252,7 @@
           turnCalls: "本轮调用：",
           totalCalls: "总次数",
           averageSpeed: "平均速度",
-          averageSpeedHint: "本次打开后有效调用的输出量 / 增量时间估算，非服务端解码测速",
+          averageSpeedHint: "本轮正文输出量除以本轮有效输出时间",
           speedHint: "按实时输出增量时间估算，缺少有效逐调用时间样本时显示 --",
           visibleSpeedHint: "生成期间按回复增量估算，结算后按记录的正文 token 和输出时长计算",
         },
@@ -334,7 +332,7 @@
         turnCalls: "Calls this turn: ",
         totalCalls: "Total calls",
         averageSpeed: "avg speed",
-        averageSpeedHint: "Estimated from output tokens / streamed delta time since page load",
+        averageSpeedHint: "Text output divided by active output time in this turn",
         speedHint: "Estimated from streamed delta timing; -- when call timing is unavailable",
         visibleSpeedHint: "Estimated during streaming and reconciled with recorded text tokens and output timing",
       },
@@ -902,7 +900,8 @@
       latestTimingValid: false,
       settledCalls: [],
       visibleOutput: null,
-      visibleTotals: { output: 0, decodeMs: 0 },
+      visibleItems: new Map(),
+      visibleBoundaryAt: 0,
       activeSkills: [],
       historySeeded: false,
       observedFromStart: false,
@@ -927,30 +926,6 @@
     turn.lastDeltaAt = null;
   }
 
-  // 平均速度按整段对话统计，样本跨轮次累积在线程上；刷新页面后从零开始。
-  function codexPlusUsageRememberThreadCall(turn, call) {
-    if (!turn?.threadId) return;
-    let calls = codexPlusUsageState.threadSettledCalls.get(turn.threadId);
-    if (!calls) {
-      calls = [];
-      codexPlusUsageState.threadSettledCalls.set(turn.threadId, calls);
-      if (codexPlusUsageState.threadSettledCalls.size > codexPlusUsageMaxTurns) {
-        codexPlusUsageState.threadSettledCalls.delete(codexPlusUsageState.threadSettledCalls.keys().next().value);
-      }
-    }
-    calls.push(call);
-    if (calls.length > codexPlusUsageMaxLiveSamples) {
-      calls.splice(0, calls.length - codexPlusUsageMaxLiveSamples);
-    }
-  }
-
-  function codexPlusUsageThreadSettledCalls(turn) {
-    const calls = turn?.threadId
-      ? codexPlusUsageState.threadSettledCalls.get(turn.threadId)
-      : null;
-    return calls?.length ? calls : (turn?.settledCalls ?? []);
-  }
-
   // 只配对本次用量边界内的 delta 时间；没有时间的调用不能借用下一次的分母。
   function codexPlusUsageSettleCall(turn, output, at) {
     codexPlusUsageFlushDecode(turn, at);
@@ -964,9 +939,8 @@
     turn.timingBoundaryKnown = true;
     turn.latestTimingValid = paired;
     if (!paired) return;
-    const call = { output, decodeMs, observedAt: at, turnId: turn.turnId };
+    const call = { output, decodeMs, observedAt: at };
     turn.settledCalls.push(call);
-    codexPlusUsageRememberThreadCall(turn, call);
     if (turn.settledCalls.length > codexPlusUsageMaxLiveSamples) {
       turn.settledCalls.splice(0, turn.settledCalls.length - codexPlusUsageMaxLiveSamples);
     }
@@ -1062,6 +1036,7 @@
         label: [codexPlusUsageToolLabel("hook", "Hook"), hookName, hookHandler].filter(Boolean).join(" · "),
       };
       if (method === "hook/started") {
+        turn.visibleBoundaryAt = at;
         codexPlusUsageFlushDecode(turn, at);
         if (turn.pendingDecodeMs > 0) turn.toolBoundaryPending = true;
         if (!turn.activeTools.has(id)) turn.activeTools.set(id, { ...kind, startedAt: at });
@@ -1087,6 +1062,7 @@
     if (method === "item/started") {
       const item = data.item;
       if (item?.id && codexPlusUsageIsToolItem(item.type)) {
+        turn.visibleBoundaryAt = at;
         codexPlusUsageFlushDecode(turn, at);
         if (turn.pendingDecodeMs > 0) turn.toolBoundaryPending = true;
         if (!turn.activeTools.has(item.id)) {
@@ -1271,39 +1247,42 @@
   // Keep only numeric samples of the current visible reply. CJK characters count
   // as approximately one token each, other non-space text as four characters per token.
   function codexPlusUsageVisibleTokens(text) {
-    let tokens = 0;
+    let han = 0;
+    let other = 0;
     for (const char of text) {
-      if (/\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(char)) tokens += 1;
-      else if (!/\s/u.test(char)) tokens += 0.25;
+      if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(char)) han++;
+      else if (!/\s/u.test(char)) other++;
     }
-    return tokens;
+    return { units: han + other / 4, han };
   }
 
-  function codexPlusUsageRecordVisibleOutput(turn, item, tokens, at) {
-    if (!turn || turn.completedAt != null || !item || tokens <= 0) return;
+  function codexPlusUsageRecordVisibleOutput(turn, item, { units, han }, at) {
+    if (!turn || turn.completedAt != null || !item || units <= 0) return;
     const previous = turn.visibleOutput;
-    if (!previous || previous.item !== item || tokens < previous.tokens || at - previous.at > codexPlusUsageSpeedWindowMs) {
-      if (previous?.item === item && previous.tokens === tokens) return;
-      turn.visibleOutput = { item, tokens, at, intervals: [] };
+    if (!previous || previous.item !== item || units < previous.units
+        || previous.at < turn.visibleBoundaryAt || at - previous.at > codexPlusUsageSpeedWindowMs) {
+      if (previous?.item === item && previous.units === units) return;
+      turn.visibleOutput = { item, units, han, at, intervals: [] };
       return;
     }
-    if (tokens === previous.tokens || at <= previous.at) return;
-    const interval = { output: tokens - previous.tokens, decodeMs: at - previous.at, observedAt: at };
+    if (units === previous.units || at <= previous.at) return;
+    const interval = { output: units - previous.units, decodeMs: at - previous.at, observedAt: at };
     const intervals = previous.intervals.filter((sample) => sample.observedAt > at - codexPlusUsageSpeedWindowMs);
     intervals.push(interval);
-    turn.visibleOutput = { item, tokens, at, intervals };
-    turn.visibleTotals.output += interval.output;
-    turn.visibleTotals.decodeMs += interval.decodeMs;
-
-    const totals = codexPlusUsageState.threadVisibleTotals;
-    const current = totals.get(turn.threadId) || { output: 0, decodeMs: 0 };
-    if (!totals.has(turn.threadId) && totals.size >= codexPlusUsageMaxTurns) totals.delete(totals.keys().next().value);
-    totals.set(turn.threadId, { output: current.output + interval.output, decodeMs: current.decodeMs + interval.decodeMs });
+    turn.visibleOutput = { item, units, han, at, intervals };
+    const current = turn.visibleItems.get(item) || { output: 0, decodeMs: 0 };
+    turn.visibleItems.set(item, {
+      output: current.output + interval.output,
+      decodeMs: current.decodeMs + interval.decodeMs,
+      observedAt: at,
+      units,
+      han,
+    });
   }
 
   function codexPlusUsageSampleVisibleOutput(turn, now) {
     if (!turn?.turnId || turn.completedAt != null || document.hidden) return;
-    const selector = '[data-response-update-host="local"][data-response-update-item]:not([data-completed-response-item])';
+    const selector = '[data-response-update-host="local"][data-response-update-item]';
     const markdown = Array.from(document.querySelectorAll(`${selector} [data-markdown-text-style]`)).findLast((node) => {
       const item = node.closest(selector);
       return item?.getAttribute("data-response-update-thread") === turn.threadId &&
@@ -1316,7 +1295,8 @@
 
   function codexPlusUsageVisibleSpeed(turn, now) {
     const visible = turn.visibleOutput;
-    if (!visible || (turn.completedAt == null && now - visible.at > codexPlusUsageSpeedWindowMs)) return null;
+    if (!visible || visible.at < turn.visibleBoundaryAt
+        || (turn.completedAt == null && now - visible.at > codexPlusUsageSpeedWindowMs)) return null;
     const output = visible.intervals.reduce((sum, interval) => sum + interval.output, 0);
     const duration = visible.intervals.reduce((sum, interval) => sum + interval.decodeMs, 0);
     return duration >= codexPlusUsageSpeedMinimumDecodeMs && output >= codexPlusUsageSpeedMinimumOutputTokens
@@ -1327,8 +1307,14 @@
     return !!turn && !codexPlusUsageState.historyTimings[turn.turnId]?.completed;
   }
 
-  function codexPlusUsageAverageSpeed(calls) {
-    return codexPlusUsageSettledSpeed(calls);
+  function codexPlusUsageTextCalibration(profile, calls) {
+    const han = profile.han >= profile.units / 2;
+    const comparable = calls.filter((call) => Number.isFinite(call.han) && call.units >= 150
+      && (call.han >= call.units / 2) === han);
+    if (!comparable.length) return han ? 0.74 : 1.08;
+    const units = comparable.reduce((sum, call) => sum + call.units, 0);
+    const output = comparable.reduce((sum, call) => sum + call.output, 0);
+    return codexPlusUsageClamp(output / units, 0.5, 1.6);
   }
 
   function codexPlusUsageFormatSpeed(value) {
@@ -1473,31 +1459,32 @@
       turn,
       codexPlusUsageState.liveContextByThread.get(turn.threadId),
     );
-    const historyCalls = Object.values(timings).filter((entry) => entry.completed).flatMap((entry) => entry.speeds);
-    const calibrationCalls = historyCalls.filter((call) => call.units >= 200);
-    const calibration = calibrationCalls.length ? codexPlusUsageClamp(
-      calibrationCalls.reduce((sum, call) => sum + call.output, 0) /
-      calibrationCalls.reduce((sum, call) => sum + call.units, 0), 0.5, 1.5,
-    ) : 0.8;
+    const calibrationCalls = Object.values(timings).filter((entry) => entry.completed).flatMap((entry) => entry.speeds);
+    const recordedCalls = recorded?.speeds ?? [];
     const recordedCall = turn.completedAt != null ? recorded?.speeds.at(-1) : null;
     const recordedSpeed = recordedCall ? codexPlusUsageDecodeSpeed(recordedCall.output, recordedCall.decodeMs) : null;
-    const decodeSpeed = codexPlusUsageModelWindowSpeed(turn, end);
+    const lastNativeAt = turn.settledCalls.at(-1)?.observedAt ?? 0;
+    const decodeSpeed = turn.completedAt != null || lastNativeAt >= turn.visibleBoundaryAt
+      ? codexPlusUsageModelWindowSpeed(turn, end) : null;
     const visibleSpeed = codexPlusUsageVisibleSpeed(turn, end);
-    const estimated = visibleSpeed == null ? null : visibleSpeed * calibration;
-    const visibleAverage = codexPlusUsageState.threadVisibleTotals.get(turn.threadId);
-    const nativeCalls = codexPlusUsageThreadSettledCalls(turn).filter((call) => !timings[call.turnId]?.speeds?.length);
-    const settledCalls = [...historyCalls, ...nativeCalls];
-    const activeEstimate = turn.completedAt == null && estimated != null && decodeSpeed == null
-      ? [{ ...turn.visibleTotals, output: turn.visibleTotals.output * calibration }] : [];
-    const average = settledCalls.length ? codexPlusUsageAverageSpeed([...settledCalls, ...activeEstimate])
-      : visibleAverage?.decodeMs >= codexPlusUsageSpeedMinimumDecodeMs && visibleAverage.output >= codexPlusUsageSpeedMinimumOutputTokens
-        ? codexPlusUsageDecodeSpeed(visibleAverage.output * calibration, visibleAverage.decodeMs) : null;
+    const estimated = visibleSpeed == null ? null
+      : visibleSpeed * codexPlusUsageTextCalibration(turn.visibleOutput, calibrationCalls);
+    const nativeCalls = recordedCalls.length ? [] : turn.settledCalls;
+    const estimatedCalls = [...turn.visibleItems].filter(([item, call]) =>
+      call.output >= codexPlusUsageSpeedMinimumOutputTokens && call.decodeMs >= codexPlusUsageSpeedMinimumDecodeMs
+      && !recordedCalls.some((sample) => sample.item === item)
+      && (!nativeCalls.length || call.observedAt > lastNativeAt))
+      .map(([, call]) => ({ ...call, output: call.output * codexPlusUsageTextCalibration(call, calibrationCalls) }));
+    const averageCalls = [...recordedCalls, ...nativeCalls, ...estimatedCalls];
+    const average = codexPlusUsageDecodeSpeed(
+      averageCalls.reduce((sum, call) => sum + call.output, 0),
+      averageCalls.reduce((sum, call) => sum + call.decodeMs, 0),
+    );
     return {
-      speed: recordedSpeed ?? decodeSpeed ?? estimated,
-      speedSource: recordedSpeed != null ? "recorded" : decodeSpeed != null ? "delta" : estimated != null ? "visible" : null,
+      speed: recordedSpeed ?? estimated ?? decodeSpeed,
+      speedSource: recordedSpeed != null ? "recorded" : estimated != null ? "visible" : decodeSpeed != null ? "delta" : null,
       averageSpeed: average,
-      averageSource: historyCalls.length && !activeEstimate.length ? "recorded"
-        : (activeEstimate.length || (!settledCalls.length && average != null)) ? "visible" : null,
+      averageSource: estimatedCalls.length ? "visible" : recordedCalls.length ? "recorded" : null,
       ttftMs,
       decodeMs,
       toolMs,
@@ -3785,7 +3772,7 @@
     parts.averageValue.textContent = snapshot?.averageSpeed == null
       ? unavailable
       : text.speed(codexPlusUsageDisplaySpeed(snapshot.averageSpeed));
-    parts.averageValue.title = snapshot?.averageSource ? text.labels.visibleSpeedHint : text.labels.averageSpeedHint;
+    parts.averageValue.title = text.labels.averageSpeedHint;
     const context = codexPlusUsageContextSnapshot(
       codexPlusUsageState.turns.get(codexPlusUsageState.threadId),
       codexPlusUsageState.liveContextByThread.get(codexPlusUsageState.threadId),
@@ -4305,8 +4292,6 @@
       codexPlusUsageState.popover?.remove();
       codexPlusUsageState.turns.clear();
       codexPlusUsageState.historyTimings = {};
-      codexPlusUsageState.threadSettledCalls.clear();
-      codexPlusUsageState.threadVisibleTotals.clear();
       codexPlusUsageState.liveContextByThread.clear();
       codexPlusUsageState.liveContextFetchedAt.clear();
       codexPlusUsageState.liveContextPromises.clear();

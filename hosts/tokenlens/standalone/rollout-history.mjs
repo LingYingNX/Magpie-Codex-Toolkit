@@ -262,10 +262,12 @@ export async function readThreadTelemetry(threadId, options = {}) {
   const seen = new Set();
   const turns = new Map();
   const pendingText = new Map();
+  const pendingToolCalls = new Set();
   let context = null;
   for (const text of contents) {
+    let activeTurn = "";
     for (const line of text.split(/\r?\n/)) {
-      if (!/token_usage_record|token_count|item_completed|task_complete/.test(line)) continue;
+      if (!/token_usage_record|token_count|item_completed|task_complete|"_?\w+_call"|turn_context/.test(line)) continue;
       let entry;
       try {
         entry = JSON.parse(line);
@@ -280,6 +282,14 @@ export async function readThreadTelemetry(threadId, options = {}) {
         context = { total_tokens: tokens, context_window: window, at: entry.timestamp };
       }
       const turnId = String(p.turn_id || "");
+      if (turnId) activeTurn = turnId;
+      if (entry.type === "response_item" && [
+        "function_call", "custom_tool_call", "web_search_call", "image_generation_call",
+        "computer_call", "mcp_call", "local_shell_call",
+      ].includes(p.type)) {
+        if (activeTurn) pendingToolCalls.add(activeTurn);
+        continue;
+      }
       let turn = turns.get(turnId);
       if (turnId && !turn) {
         turn = { completed: false, tools: new Map(), speeds: [] };
@@ -294,7 +304,9 @@ export async function readThreadTelemetry(threadId, options = {}) {
             // Use the same text units as the renderer; only numeric calibration data leaves the host.
             const han = content.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0;
             const units = han + (Array.from(content.replace(/\s/gu, "")).length - han) / 4;
-            pendingText.set(turnId, pendingText.has(turnId) ? null : { end, decodeMs: end - start, units });
+            pendingText.set(turnId, pendingText.has(turnId) ? null : {
+              id: item.id, end, decodeMs: end - start, units, han, output: p.content_token_count,
+            });
           } else if (!["Plan", "Reasoning", "UserMessage", "HookPrompt", "FunctionCallOutput"].includes(item.type)) {
             turn.tools.set(item.id, { id: item.id, type: item.type, name: item.tool || item.name, start, end });
           }
@@ -314,9 +326,12 @@ export async function readThreadTelemetry(threadId, options = {}) {
       pendingText.delete(turnId);
       const delay = measured ? Date.parse(row.observed_at) - measured.end : Infinity;
       const reasoning = p.usage?.reasoning_output_tokens;
-      const output = Number.isFinite(reasoning) ? row.usage.output_tokens - reasoning : null;
+      const includesTool = pendingToolCalls.delete(turnId);
+      // A provider's output usage can include tool arguments alongside the assistant text.
+      const output = Number.isFinite(measured?.output) ? measured.output
+        : !includesTool && Number.isFinite(reasoning) ? row.usage.output_tokens - reasoning : null;
       if (turn && measured?.units > 0 && delay >= 0 && delay <= 2000 && output >= 30 && measured.decodeMs >= 1000) {
-        turn.speeds.push({ output, decodeMs: measured.decodeMs, units: measured.units });
+        turn.speeds.push({ item: measured.id, output, decodeMs: measured.decodeMs, units: measured.units, han: measured.han });
       }
       rows.push({
         observed_at: row.observed_at,
