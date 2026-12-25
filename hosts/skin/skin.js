@@ -1,7 +1,7 @@
 /* Codex 皮肤 — renderer payload, injected by skin-host.ps1 over CDP */
 (function () {
   "use strict";
-  var VERSION = "0.2.7";
+  var VERSION = "0.2.9";
   var GLOBAL_KEY = "__codexSkinRuntime";
   var LS_KEY = "codexSkin.v1";
   var DB_NAME = "codexSkin";
@@ -252,14 +252,14 @@
     "html." + ON_CLASS + " [class*=\"footer-\"]::before, html." + ON_CLASS + " [class*=\"footer-\"]::after { background: none !important; }",
     "html." + ON_CLASS + " { --app-shell-sidebar-docked-background: transparent; }",
     /* 16:9 为主；窄窗（<1000px 时不再限宽）下卡片会被压扁，min-height 兜住内容自然高度，overflow 防止溢出到卡片外 */
-    ".cs-card { aspect-ratio: 16 / 9; min-height: 276px; overflow: hidden; padding: 10px; background: rgba(20,18,26,.66); backdrop-filter: blur(20px) saturate(120%); }",
+    ".cs-card { min-height: 276px; overflow: hidden; padding: 10px; background: rgba(20,18,26,.66); backdrop-filter: blur(20px) saturate(120%); }",
     ".cs-card.cs-off { opacity: .45; }",
     ".cs-card.cs-off #" + PANEL_ID + " { pointer-events: none; }",
-    "#" + SECTION_ID + " { max-width: 72%; }",
+    "#" + SECTION_ID + " { max-width: 92%; }",
     "@media (max-width: 1000px) { #" + SECTION_ID + " { max-width: none; } }",
     "#" + PANEL_ID + " { display: grid; grid-template-columns: 228px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: 10px 14px; height: 100%; }",
     "#" + PANEL_ID + " * { box-sizing: border-box; }",
-    "#" + PANEL_ID + " .cs-slots { grid-column: 1; grid-row: 1 / 3; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: center; min-height: 0; }",
+    "#" + PANEL_ID + " .cs-slots { grid-column: 1; grid-row: 1 / 3; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; align-content: start; min-height: 0; }",
     "#" + PANEL_ID + " .cs-slot { position: relative; min-width: 0; aspect-ratio: 16 / 9; border-radius: 7px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.035); overflow: hidden; cursor: pointer; transition: border-color .15s ease, background .15s ease; }",
     "#" + PANEL_ID + " .cs-slot:hover { border-color: rgba(255,255,255,.3); }",
     "#" + PANEL_ID + " .cs-slot.cs-active { border-color: #5B6BFF; box-shadow: 0 0 0 1px #5B6BFF inset; }",
@@ -768,6 +768,9 @@
       card.setAttribute("aria-label", "壁纸槽位 " + (i + 1) + (url ? (state.activeSlot === i ? "，当前使用" : "，已设置") : "，空，点击导入"));
       if (state.activeSlot === i) card.classList.add("cs-active"); else card.classList.remove("cs-active");
     }
+    if (window.__codexDynWallpaperRuntime && window.__codexDynWallpaperRuntime.refreshMergedSlots) {
+      try { window.__codexDynWallpaperRuntime.refreshMergedSlots(); } catch (e) { }
+    }
   }
 
   function renderSwitch() {
@@ -876,7 +879,11 @@
     var gap = parseFloat(getComputedStyle(container).rowGap);
     var pull = "-" + (isFinite(gap) && gap > 0 ? gap : 0) + "px";
     var section = document.getElementById(SECTION_ID);
-    if (section && section.parentElement === container) { section.style.marginTop = pull; renderSwitch(); return; }
+    if (section && section.parentElement === container) {
+      section.style.marginTop = pull;
+      renderSwitch();
+      return;
+    }
     if (section && section.parentElement) section.parentElement.removeChild(section);
 
     section = document.createElement("section");
@@ -962,6 +969,23 @@
   window[GLOBAL_KEY] = {
     version: VERSION,
     ensure: function () { scheduleSync(); },
+    /* 合并壁纸面板接口：由 dynamic-wallpaper.js 接管槽位行、滑杆与恢复默认 */
+    merged: {
+      slotsCount: function () { return SLOTS; },
+      controlsMeta: function () { return CONTROLS.map(function (c) { return { key: c.key, label: c.label }; }); },
+      defaults: function () { return clone(DEFAULT_CONTROLS); },
+      toSlider: toSlider,
+      fromSlider: fromSlider,
+      getState: function () { return clone(state); },
+      getThumbUrl: function (i) { return urls[i] || ""; },
+      getHintText: function () { return HINT_TEXT; },
+      pickFile: function (slot) { pickFile(slot); },
+      activateSlot: function (slot) { activateSlot(slot); },
+      deleteSlot: function (slot) { deleteSlot(slot); },
+      setControls: function (next) { state.controls = clone(next); saveState(); applyWallpaper(); },
+      resetControls: function () { resetControls(); },
+      refreshSlots: function () { renderSlots(); }
+    },
     /* 被新版本接管时由新实例调用：停观察者、清定时器、撤 object URL、拆掉自己的 DOM */
     shutdown: function () {
       if (observer) { observer.disconnect(); observer = null; }

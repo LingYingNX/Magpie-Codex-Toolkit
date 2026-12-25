@@ -15,6 +15,7 @@ compat/.launch-env-ok
 # hosts/ 下两个宿主运行时产生的日志与锁
 hosts/skin/skin-host.log
 hosts/skin/skin-host.pid
+hosts/dynamic-wallpaper/*.log
 hosts/tokenlens/standalone/tokenlens-host.log
 
 # 代理工具生成的校验缓存

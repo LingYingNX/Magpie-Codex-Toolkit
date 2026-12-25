@@ -97,6 +97,24 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 - `hosts/slash/slash-host.ps1` 必须保留 UTF-8 BOM：Windows PowerShell 5.1 会把无 BOM 文件按 ANSI 读，中文注释直接解析失败（实测 `Unexpected token '}'`）。
 - 依赖客户端内部形状：查询键 `["skills", …]` 的 `skills/list` 数据与 `composerController.insertSkillMentionAtSelection`。Codex 升级改名后菜单项会静默消失（宿主日志仍只有 injected/refreshed），此时对照 `compat-resolver-deepening` 里的形状抓取重新确认。
 
+## 动态壁纸（跟随「皮肤」开关，独立模块与生命周期）
+
+静态与动态壁纸**合并为「设置 → 外观」下的一张「皮肤」卡片**（不新增独立「动态壁纸」标题或区块）：
+- 第一排 **5 个静态槽位**（支持点击导入、切换、删除），下面一条横线分隔，横线下为 **5 列动态壁纸缩略图网格**（每页 20 个，缩略图尺寸与静态槽完全一致，带「视频/网页」角标和分页），底部分页按钮在输入框上方，输入框默认显示探测到的 Wallpaper Engine 路径，可手动改目录，右侧为恢复默认按钮。
+- 右侧只有**一套** 8 项滑杆（色温/饱和度/对比度/缩放/透明度/模糊度/左右移动/上下移动）：选中动态壁纸时修改该动态壁纸的**独立参数**（`controlsById` 按壁纸 ID 存储），选中静态槽位时修改静态壁纸参数（仍存 `codexSkin.v1`），两套参数互不污染。
+- **互斥切换**：选中动态壁纸时静态壁纸层隐藏但保留静态 `activeSlot` 配置，再次点击当前动态卡片或点击上方任意静态槽位即关闭动态并恢复静态壁纸。
+
+**边界与兼容设计（不破坏静态壁纸）**：
+- **状态隔离与每壁纸独立参数**：动态壁纸参数按壁纸 ID 独立存进 `controlsById`（持久化到 `localStorage["codexSkin.dynamic.v1"]`），切换壁纸时各自恢复自己调过的参数，「恢复默认」只重置当前壁纸；扫描目录偏好写 `~/.config/magpie/codex-toolbox-dynamic-wallpaper.json`（设置文件的 `customDir`）。绝不修改静态壁纸的 `codexSkin.v1` 或 IndexedDB `codexSkin`。
+- **静态/动态互斥但保留配置**：选中动态壁纸卡片即开启，再点一次当前卡片即关闭；点击任意已设置静态槽位（或导入新静态图激活槽位）会自动关闭动态并恢复静态壁纸。互斥只通过 `<html>.codex-dyn-on` 的 CSS 隐藏 `#codex-skin-wallpaper`，保留静态 `activeSlot` 不变。
+- **进程与宿主托管**：动态壁纸宿主 `hosts/dynamic-wallpaper/dynamic-wallpaper-host.mjs` 由 `lib/hosts.mjs` 统一托管（`createHosts` 的第 3 个宿主条目，底层 `set` 保持单一职责）。面板「皮肤」开关通过 `index.mjs` → `setSkinWithDynamic()` 联动启动/停止它，因此不增加第 5 个面板开关；工具箱「皮肤」开关关闭时两者一起停，`dashboard`（任务仪表盘）完全不受影响。
+- **零新端口 / 零新证书 / 不改页面 CSP**：Codex 主文档的 meta CSP 禁止加载 `http://127.0.0.1` 的媒体与框架，动态壁纸利用 `media-src` / `img-src` 原生允许 `https:` 的规则，虚拟映射到 `https://we-wallpaper.local/` 并由宿主通过 CDP `Fetch` 域拦截、按 `Range` 返回 `206` 字节切片（单次上限 4MB，支持 2GB 级大视频流式循环，不进整段内存）。宿主退出或断开超过 20s 时，渲染器看门狗自动卸载播放层并恢复静态壁纸。
+- **视频与网页隔离执行**：
+  - 视频类用 `<video muted loop playsinline>` 循环播放，监听 `visibilitychange` 在窗口隐藏时暂停、回前台恢复。
+  - 网页类在 `<iframe sandbox="allow-scripts">`（opaque origin，无法访问父页面 DOM/存储）内运行：渲染器先插入带唯一 `title` token 的 `srcdoc` 占位文档，宿主 attach 到该 iframe target 开启 `Fetch` 拦截后，才用 `Page.setDocumentContent` 写入 HTML（保证图片/CSS 请求 100% 被拦截）。外链与内联 `<script>` 按 DOM 顺序通过 CDP `Runtime.evaluate` 在该 iframe 默认上下文执行（绕过 `script-src` 限制，不使用 `eval`），`x-shader` 等类型标签保留在 DOM。HTML 注释内的脚本不执行。
+  - 已知边界：`scene`/`other` 类型壁纸依赖 Wallpaper Engine 专有运行时，目录扫描时直接排除并在分页栏显示跳过数量（本机约 86 个可内嵌项、跳过约 95 个）；网页壁纸内脚本主动发起的跨源 `fetch()` 受浏览器安全策略限制可能失败，但 `<img>`/`<video>`/CSS/字体等本地标签资源均可正常加载。
+- **热接管与清理**：载荷 IIFE 暴露 `window.__codexDynWallpaperRuntime`，含 `VERSION` 与 `dispose()/shutdown()`；新版本注入时先调旧实例 `shutdown()` 完整移除 DOM、定时器、MutationObserver、播放器，并撤销动态 CSS 类。宿主每 5s 检测文件 `VERSION` 变化自动热替换，页面刷新后由 `Page.addScriptToEvaluateOnNewDocument` 自动恢复。
+
 ## 开
 
 - 备份 `~/.codex/config.toml` → `config.toml.codex-toolbox.bak`；首次开启在用户配置目录生成自签 leaf 证书并加入当前用户根证书

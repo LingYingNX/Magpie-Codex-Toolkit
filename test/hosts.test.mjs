@@ -14,6 +14,7 @@ function makeEnv(root, extra = {}) {
     MAGPIE_CONFIG_DIR: path.join(root, "magpie"),
     SKIN_DIR: path.join(root, "skin"),
     TOKENLENS_DIR: path.join(root, "dash"),
+    DYNAMIC_WALLPAPER_DIR: path.join(root, "dyn"),
     NODE_EXE: "node",
     ...extra
   };
@@ -91,12 +92,45 @@ test("switch state persists and reconcile respawns a desired-on host, killing or
   assert.equal(before.dashboard.running, false);
 
   const after = second.reconcile();
-  assert.equal(patterns.length, 2);
+  assert.equal(patterns.length, 3);
   assert.ok(patterns.some((p) => new RegExp(p, "i").test(
     `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(root, "skin", "skin-host.ps1")}" -Watch`)));
   assert.ok(patterns.some((p) => new RegExp(p, "i").test(
     `node.exe "${path.join(root, "dash", "standalone", "tokenlens-host.mjs")}"`)));
+  assert.ok(patterns.some((p) => new RegExp(p, "i").test(
+    `node.exe "${path.join(root, "dyn", "dynamic-wallpaper-host.mjs")}"`)));
   assert.equal(after.dashboard.running, true);
+  assert.equal(spawned.length, 1);
+});
+
+test("setSkinWithDynamic links dynamic-wallpaper lifecycle without coupling underlying hosts.set", () => {
+  const root = tempRoot();
+  const env = makeEnv(root);
+  fs.mkdirSync(path.join(root, "skin"), { recursive: true });
+  fs.writeFileSync(path.join(root, "skin", "skin-host.ps1"), "x");
+  fs.mkdirSync(path.join(root, "dyn"), { recursive: true });
+  fs.writeFileSync(path.join(root, "dyn", "dynamic-wallpaper-host.mjs"), "x");
+  const spawned = [];
+  const killed = [];
+  const hosts = createHosts({
+    env,
+    spawnImpl: (exe, args) => { const c = fakeChild(3000 + spawned.length); spawned.push([exe, args]); return c; },
+    killTreeImpl: (pid) => killed.push(pid),
+    killMatchImpl: () => {}
+  });
+  let status = hosts.setSkinWithDynamic(true);
+  assert.equal(spawned.length, 2);
+  assert.equal(status.skin.enabled, true);
+  assert.equal(status.dynamicWallpaper.enabled, true);
+  assert.equal(status.dynamicWallpaper.running, true);
+  assert.equal(status.dashboard.enabled, false);
+  status = hosts.setSkinWithDynamic(false);
+  assert.deepEqual(killed, [3000, 3001]);
+  assert.equal(status.skin.enabled, false);
+  assert.equal(status.dynamicWallpaper.enabled, false);
+  assert.equal(status.dynamicWallpaper.running, false);
+  spawned.length = 0;
+  hosts.set("skin", true);
   assert.equal(spawned.length, 1);
 });
 

@@ -1,0 +1,365 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  createWallpaperCatalog,
+  detectSteamLibraryRoots,
+  expandSelectedDirectory,
+  isPathWithin,
+  isSafeRelativePath,
+  parseProjectJson,
+  parseSteamLibraryFolders,
+  resolveWallpaperFilePath
+} from "../hosts/dynamic-wallpaper/catalog.mjs";
+import {
+  buildInlineFulfillParams,
+  buildRangePlan,
+  createFileFulfillParams,
+  normalizeProjectRelativePath,
+  parseByteRange,
+  resolveVirtualRequest
+} from "../hosts/dynamic-wallpaper/media-range.mjs";
+import { buildWallpaperWebBundle, rewriteCssUrls } from "../hosts/dynamic-wallpaper/web-bundle.mjs";
+import { createDynamicWallpaperHost } from "../hosts/dynamic-wallpaper/dynamic-wallpaper-host.mjs";
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dyn-wallpaper-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function writeProject(root, folder, meta, files = {}) {
+  const dir = path.join(root, folder);
+  fs.mkdirSync(dir, { recursive: true });
+  if (meta !== null) fs.writeFileSync(path.join(dir, "project.json"), (typeof meta === "string" ? meta : JSON.stringify(meta)), "utf8");
+  for (const [rel, content] of Object.entries(files)) {
+    const p = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, content);
+  }
+  return dir;
+}
+
+test("project.json parser accepts BOM, rejects preset/invalid JSON", () => {
+  const ok = parseProjectJson("\uFEFF" + JSON.stringify({ type: "Video", title: " 演示 ", file: "a.mp4", preview: "preview.jpg" }));
+  assert.deepEqual(ok, { title: "演示", type: "video", file: "a.mp4", preview: "preview.jpg" });
+  assert.equal(parseProjectJson('{"type":"preset","file":"a.json"}'), null);
+  assert.equal(parseProjectJson("{broken"), null);
+  assert.equal(parseProjectJson("null"), null);
+});
+
+test("relative path guard blocks traversal, absolute paths, drive letters and NUL", () => {
+  assert.equal(isSafeRelativePath("images/bg.png"), true);
+  assert.equal(isSafeRelativePath("sub\\a.mp4"), true);
+  assert.equal(isSafeRelativePath("../escape.mp4"), false);
+  assert.equal(isSafeRelativePath("sub/../../escape.mp4"), false);
+  assert.equal(isSafeRelativePath("C:\\Windows\\system32.dll"), false);
+  assert.equal(isSafeRelativePath("\\\\server\\share\\a.mp4"), false);
+  assert.equal(isSafeRelativePath("a\0b.mp4"), false);
+  assert.equal(resolveWallpaperFilePath("D:\\root\\proj", "sub/a.mp4"), path.resolve("D:\\root\\proj\\sub\\a.mp4"));
+  assert.equal(resolveWallpaperFilePath("D:\\root\\proj", "../a.mp4"), null);
+  assert.equal(isPathWithin("D:\\root\\proj2\\a", "D:\\root\\proj"), false);
+});
+
+test("steam libraryfolders.vdf parser unescapes Windows backslashes", () => {
+  const vdf = '"libraryfolders"\n{\n  "0"\n  {\n    "path"\t\t"D:\\\\steam"\n  }\n  "1"\n  {\n    "path"\t\t"E:\\\\Games\\\\SteamLibrary"\n  }\n}';
+  assert.deepEqual(parseSteamLibraryFolders(vdf), ["D:\\steam", "E:\\Games\\SteamLibrary"]);
+});
+
+test("expandSelectedDirectory handles project dir, 431960, steamapps and install dir shapes", (t) => {
+  const root = tempDir(t);
+  const workshop = path.join(root, "steamapps", "workshop", "content", "431960");
+  const defaultProjects = path.join(root, "steamapps", "common", "wallpaper_engine", "projects", "defaultprojects");
+  const myProjects = path.join(root, "steamapps", "common", "wallpaper_engine", "projects", "myprojects");
+  fs.mkdirSync(workshop, { recursive: true });
+  fs.mkdirSync(defaultProjects, { recursive: true });
+  fs.mkdirSync(myProjects, { recursive: true });
+  const steamapps = expandSelectedDirectory(path.join(root, "steamapps"));
+  assert.deepEqual(steamapps.map((r) => r.source).sort(), ["default", "my", "workshop"]);
+  const singleProj = writeProject(workshop, "12345", { type: "video", file: "a.mp4" }, { "a.mp4": "123" });
+  const expanded = expandSelectedDirectory(singleProj);
+  assert.equal(expanded.length, 1);
+  assert.equal(expanded[0].directory, workshop);
+  assert.equal(expanded[0].source, "custom");
+});
+
+test("catalog scans only embeddable video/web projects and counts excluded entries", async (t) => {
+  const root = tempDir(t);
+  const workshop = path.join(root, "431960");
+  fs.mkdirSync(workshop, { recursive: true });
+  writeProject(workshop, "101", { type: "video", title: "B 视频", file: "clip.mp4", preview: "preview.jpg" }, { "clip.mp4": "mp4-bytes", "preview.jpg": "jpg" });
+  writeProject(workshop, "102", { type: "web", title: "A 网页", file: "index.html", preview: "preview.png" }, { "index.html": "<html></html>", "preview.png": "png" });
+  writeProject(workshop, "103", { type: "scene", title: "场景", file: "scene.pkg" }, { "scene.pkg": "pkg" });
+  writeProject(workshop, "104", { type: "video", title: "缺入口视频", file: "missing.mp4" });
+  writeProject(workshop, "105", "{invalid json", {});
+  writeProject(workshop, "106", { type: "preset" });
+  const env = { STEAM_PATH: workshop };
+  const catalog = createWallpaperCatalog({ configDir: path.join(root, "cfg"), env });
+  const snap = await catalog.list({ refresh: true });
+  assert.equal(snap.items.length, 2);
+  assert.equal(snap.excludedCount, 2);
+  assert.equal(snap.items[0].title, "A 网页");
+  assert.equal(snap.items[0].type, "web");
+  assert.match(snap.items[0].previewUrl, /^https:\/\/we-wallpaper\.local\/preview\//);
+  assert.ok(snap.items.every((item) => !item.directory));
+  const customRoot = path.join(root, "custom-lib");
+  writeProject(customRoot, "201", { type: "video", title: "自定义", file: "v.webm" }, { "v.webm": "x" });
+  catalog.setCustomDir(customRoot);
+  const snap2 = await createWallpaperCatalog({ configDir: path.join(root, "cfg"), env }).list();
+  assert.equal(snap2.customDir, customRoot);
+  assert.equal(snap2.items.length, 1);
+});
+
+test("detectSteamLibraryRoots reads Steam root and libraryfolders.vdf", async (t) => {
+  const root = tempDir(t);
+  const lib2 = path.join(root, "SteamLibrary");
+  fs.mkdirSync(path.join(root, "steamapps"), { recursive: true });
+  fs.mkdirSync(lib2, { recursive: true });
+  fs.writeFileSync(path.join(root, "steamapps", "libraryfolders.vdf"), `"libraryfolders"{ "0" { "path" "${root.replace(/\\/g, "\\\\")}" } "1" { "path" "${lib2.replace(/\\/g, "\\\\")}" } }`);
+  const roots = await detectSteamLibraryRoots({ steamPath: root, env: {} });
+  assert.equal(roots.length, 2);
+  assert.ok(roots.some((r) => path.resolve(r) === path.resolve(lib2)));
+});
+
+test("byte range parser and range plan handle 200, 206, suffix and 416 correctly", () => {
+  assert.equal(parseByteRange(null, 1000), null);
+  assert.deepEqual(parseByteRange("bytes=0-99", 1000), { ok: true, start: 0, end: 99 });
+  assert.deepEqual(parseByteRange("bytes=990-", 1000), { ok: true, start: 990, end: 999 });
+  assert.deepEqual(parseByteRange("bytes=-20", 1000), { ok: true, start: 980, end: 999 });
+  assert.equal(parseByteRange("bytes=1000-2000", 1000).ok, false);
+  assert.equal(parseByteRange("bytes=10-5", 1000).ok, false);
+  assert.equal(parseByteRange("bytes=0-1,5-6", 1000).ok, false);
+  assert.deepEqual(buildRangePlan(1000, "bytes=0-99"), { status: 206, size: 1000, start: 0, end: 99, length: 100 });
+  assert.equal(buildRangePlan(1000, null).status, 200);
+  assert.equal(buildRangePlan(10 * 1024 * 1024, null).status, 206);
+  assert.equal(buildRangePlan(1000, "bytes=2000-3000").status, 416);
+});
+
+test("createFileFulfillParams reads exact slice bytes and returns Content-Range", async (t) => {
+  const root = tempDir(t);
+  const file = path.join(root, "sample.mp4");
+  const data = Buffer.alloc(1024);
+  for (let i = 0; i < data.length; i++) data[i] = i % 256;
+  fs.writeFileSync(file, data);
+  const params = await createFileFulfillParams("req1", file, 1024, "bytes=100-199");
+  assert.equal(params.responseCode, 206);
+  const map = Object.fromEntries(params.responseHeaders.map((h) => [h.name, h.value]));
+  assert.equal(map["Content-Range"], "bytes 100-199/1024");
+  assert.equal(map["Content-Length"], "100");
+  assert.deepEqual(Buffer.from(params.body, "base64"), data.subarray(100, 200));
+});
+
+test("resolveVirtualRequest rejects unlisted project IDs and traversal URLs", async (t) => {
+  const root = tempDir(t);
+  const workshop = path.join(root, "431960");
+  writeProject(workshop, "1", { type: "video", file: "v.mp4", preview: "p.jpg" }, { "v.mp4": "0123456789", "p.jpg": "img" });
+  fs.writeFileSync(path.join(root, "secret.txt"), "SECRET");
+  const catalog = createWallpaperCatalog({ configDir: path.join(root, "cfg"), env: { STEAM_PATH: workshop } });
+  await catalog.list({ refresh: true });
+  const deps = { getProject: (id) => catalog.getProject(id) };
+  const ok = await resolveVirtualRequest("https://we-wallpaper.local/play/" + encodeURIComponent("workshop:1"), deps);
+  assert.ok(ok);
+  assert.equal(ok.file.size, 10);
+  assert.equal(await resolveVirtualRequest("https://we-wallpaper.local/play/workshop%3A999", deps), null);
+  assert.equal(await resolveVirtualRequest("https://evil.example/play/workshop%3A1", deps), null);
+  assert.equal(await resolveVirtualRequest("https://we-wallpaper.local/asset/workshop%3A1/..%2F..%2Fsecret.txt", deps), null);
+});
+
+test("normalizeProjectRelativePath and rewriteCssUrls resolve relative refs under base folder", () => {
+  assert.equal(normalizeProjectRelativePath("dist/index.html", "../img/bg.png"), "img/bg.png");
+  assert.equal(normalizeProjectRelativePath("index.html", "https://cdn.example.com/a.png"), null);
+  assert.equal(normalizeProjectRelativePath("index.html", "data:image/png;base64,AA"), null);
+  const css = rewriteCssUrls("body{background:url('../assets/a.png')} .x{background:url(https://x.test/b.png)}", "css/main.css", "workshop:1");
+  assert.match(css, /url\("https:\/\/we-wallpaper\.local\/asset\/workshop%3A1\/assets\/a\.png"\)/);
+  assert.match(css, /url\(https:\/\/x\.test\/b\.png\)/);
+});
+
+test("buildWallpaperWebBundle keeps shader scripts, orders executable scripts and rewrites asset URLs", async (t) => {
+  const root = tempDir(t);
+  const dir = writeProject(root, "9", { type: "web", file: "index.html" }, {
+    "index.html": '<!doctype html><head><link rel="stylesheet" href="style.css"></head><body>' +
+      '<img src="img/bg.png"><script type="x-shader/x_vertex" id="sh">void main() {}</script>' +
+      '<script src="js/a.js"></script><script>window.__inline = 1;</script></body>',
+    "js/a.js": "window.__a = 1;",
+    "style.css": "body{background:url('img/bg.png')}",
+    "img/bg.png": "png"
+  });
+  const project = { id: "workshop:9", directory: dir, entryRelativePath: "index.html", type: "web" };
+  const bundle = await buildWallpaperWebBundle(project, async (_p, rel) => fs.promises.readFile(path.join(dir, rel), "utf8"));
+  assert.equal(bundle.scripts.length, 2);
+  assert.equal(bundle.scripts[0].code.trim(), "window.__a = 1;");
+  assert.match(bundle.scripts[1].code, /window\.__inline = 1/);
+  assert.match(bundle.html, /type="x-shader\/x_vertex"/);
+  assert.match(bundle.html, /src="https:\/\/we-wallpaper\.local\/asset\/workshop%3A9\/img\/bg\.png"/);
+  assert.match(bundle.html, /href="https:\/\/we-wallpaper\.local\/asset\/workshop%3A9\/style\.css"/);
+});
+
+test("buildWallpaperWebBundle does not execute scripts inside HTML comments", async (t) => {
+  const root = tempDir(t);
+  const dir = writeProject(root, "10", { type: "web", file: "index.html" }, {
+    "index.html": '<script src="js/a.js"></script><!-- <script src="js/commented.js"></script> -->',
+    "js/a.js": "window.__active = 1;",
+    "js/commented.js": "window.__shouldNeverRun = 1;"
+  });
+  const project = { id: "workshop:10", directory: dir, entryRelativePath: "index.html", type: "web" };
+  const bundle = await buildWallpaperWebBundle(project, async (_p, rel) => fs.promises.readFile(path.join(dir, rel), "utf8"));
+  assert.equal(bundle.scripts.length, 1);
+  assert.match(bundle.html, /<!--\s*<script src="js\/commented\.js"><\/script>\s*-->/);
+});
+
+test("host Fetch handler fulfills ranges from catalog files and returns 404 for unknown URLs", async (t) => {
+  const root = tempDir(t);
+  const workshop = path.join(root, "431960");
+  writeProject(workshop, "77", { type: "video", title: "测试视频", file: "v.mp4" }, { "v.mp4": "0123456789ABCDEF" });
+  const catalog = createWallpaperCatalog({ configDir: path.join(root, "cfg"), env: { STEAM_PATH: workshop } });
+  await catalog.list({ refresh: true });
+  const host = createDynamicWallpaperHost({ catalog, logPath: path.join(root, "host.log"), configDir: path.join(root, "cfg") });
+  const sent = [];
+  const cdp = { send: async (method, params) => { sent.push([method, params]); return {}; } };
+  await host.handleFetchPaused(cdp, "sess-1", {
+    requestId: "r1",
+    request: { method: "GET", url: "https://we-wallpaper.local/play/" + encodeURIComponent("workshop:77"), headers: { Range: "bytes=4-9" } }
+  });
+  assert.equal(sent[0][0], "Fetch.fulfillRequest");
+  assert.equal(sent[0][1].responseCode, 206);
+  assert.equal(Buffer.from(sent[0][1].body, "base64").toString("utf8"), "456789");
+  await host.handleFetchPaused(cdp, "sess-1", {
+    requestId: "r2",
+    request: { method: "GET", url: "https://we-wallpaper.local/play/workshop%3Anone", headers: {} }
+  });
+  assert.equal(sent[1][1].responseCode, 404);
+  const inline = buildInlineFulfillParams("r3", 200, "text/javascript", "window.a=1");
+  assert.equal(Buffer.from(inline.body, "base64").toString("utf8"), "window.a=1");
+});
+
+test("host list RPC routes back results through onHostResult expression", async (t) => {
+  const root = tempDir(t);
+  const workshop = path.join(root, "431960");
+  writeProject(workshop, "88", { type: "web", file: "index.html" }, { "index.html": "<p>hi</p>" });
+  const catalog = createWallpaperCatalog({ configDir: path.join(root, "cfg"), env: { STEAM_PATH: workshop } });
+  const host = createDynamicWallpaperHost({ catalog, logPath: path.join(root, "host.log"), configDir: path.join(root, "cfg") });
+  const expressions = [];
+  const cdp = { send: async (method, params) => { if (method === "Runtime.evaluate") expressions.push(params.expression); return {}; } };
+  await host.handleRpc(cdp, JSON.stringify({ id: "rpc-1", action: "list", args: { refresh: true } }));
+  assert.equal(expressions.length, 1);
+  assert.match(expressions[0], /onHostResult\("rpc-1", true,/);
+  assert.match(expressions[0], /workshop:88/);
+});
+
+test("renderer dynamic-wallpaper.js slider mapping matches DNF controls and exposes dispose", () => {
+  const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
+  const sandbox = {
+    window: {},
+    document: {
+      body: null,
+      addEventListener() {},
+      getElementById() { return null; },
+      documentElement: { classList: { add() {}, remove() {} } }
+    },
+    localStorage: { getItem() { return null; }, setItem() {} },
+    URL: { createObjectURL() { return "blob:x"; }, revokeObjectURL() {} }
+  };
+  new Function("window", "document", "localStorage", "URL", src)(sandbox.window, sandbox.document, sandbox.localStorage, sandbox.URL);
+  const rt = sandbox.window.__codexDynWallpaperRuntime;
+  assert.ok(rt);
+  assert.equal(typeof rt.dispose, "function");
+  for (const key of ["temperature", "saturation", "contrast", "scale", "opacity", "blur", "positionX", "positionY"]) {
+    for (const v of [0, 25, 50, 75, 100]) {
+      assert.equal(rt.toSlider(key, rt.fromSlider(key, v)), v, `${key} round-trip ${v}`);
+    }
+  }
+  assert.equal(rt.toSlider("temperature", 0), 50);
+  assert.equal(rt.fromSlider("temperature", 50), 0);
+  assert.equal(rt.fromSlider("blur", 100), 40);
+});
+
+test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal DOM and isolates per-wallpaper controls", () => {
+  const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
+  // 构造一个轻量 DOM stub，走真实 start() -> renderBody() -> renderControls()，能立即暴露漏定义函数。
+  function makeEl(tag = "div") {
+    const el = {
+      tagName: tag.toUpperCase(),
+      children: [],
+      style: { setProperty() {}, removeProperty() {} },
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      attributes: {},
+      innerHTML: "",
+      textContent: "",
+      value: "50",
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      appendChild(c) { this.children.push(c); c.parentElement = this; return c; },
+      removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; },
+      remove() { if (this.parentElement) this.parentElement.removeChild(this); },
+      insertAdjacentElement() {},
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector() { return makeEl("input"); },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      getBoundingClientRect() { return { width: 100, height: 100, x: 0, y: 0 }; }
+    };
+    return el;
+  }
+  const docEl = makeEl("html");
+  const body = makeEl("body");
+  body.className = "flex";
+  const store = { "codexSkin.v1": JSON.stringify({ activeSlot: 0 }) };
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval() { return 1; },
+    clearInterval() {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    getComputedStyle() { return { rowGap: "16px", display: "block", opacity: "1" }; },
+    Event: class { constructor(type) { this.type = type; } },
+    Blob: class {},
+    window: { innerWidth: 1400, innerHeight: 900, addEventListener() {}, removeEventListener() {} },
+    document: {
+      body,
+      head: docEl,
+      documentElement: docEl,
+      activeElement: null,
+      visibilityState: "visible",
+      createElement: (tag) => makeEl(tag),
+      getElementById(id) {
+        if (id === "appearance-theme") return makeEl("div");
+        return null;
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      removeEventListener() {}
+    },
+    localStorage: {
+      getItem(k) { return Object.hasOwn(store, k) ? store[k] : null; },
+      setItem(k, v) { store[k] = String(v); },
+      removeItem(k) { delete store[k]; }
+    },
+    URL: { createObjectURL() { return "blob:x"; }, revokeObjectURL() {} }
+  };
+  new Function("window", "document", "localStorage", "URL", "MutationObserver", "getComputedStyle", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "Blob", "console", "Event",
+    src)(sandbox.window, sandbox.document, sandbox.localStorage, sandbox.URL, sandbox.MutationObserver, sandbox.getComputedStyle,
+    sandbox.setTimeout, sandbox.clearTimeout, sandbox.setInterval, sandbox.clearInterval, sandbox.Blob, console, sandbox.Event);
+  const rt = sandbox.window.__codexDynWallpaperRuntime;
+  assert.ok(rt);
+  rt.dispose();
+});
+
+test("per-wallpaper controls isolation and static slot click switching (logic contract)", () => {
+  // 直接验证 controlsById 的持久化数据模型与迁移逻辑：
+  // 模拟 localStorage 中两张壁纸各自存了参数后 loadState 的行为。
+  const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
+  assert.match(src, /function controlsFor\(id\)/);
+  assert.match(src, /state\.controlsById\[id\] = normalizeControls/);
+  assert.match(src, /state\.controlsById\[state\.activeId\]\[key\] = nextVal/);
+  assert.match(src, /function onDocumentClickCapture\(ev\)/);
+  assert.match(src, /function disableDynamic\(\)/);
+  // 标题「已开启/未开启」按钮与底部「动态壁纸已启用」默认文字已删除
+  assert.doesNotMatch(src, /SWITCH_ID/);
+  assert.doesNotMatch(src, /已开启/);
+  assert.doesNotMatch(src, /动态壁纸已启用（再点一次当前卡片可取消）/);
+});

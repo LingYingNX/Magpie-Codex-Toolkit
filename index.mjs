@@ -11,7 +11,7 @@ import { disableVirtualAuth, enableVirtualAuth, virtualAuthStatus } from "./lib/
 import { clearLaunchEnv, launchEnvStatus, launchEnvHealthy, setLaunchEnv } from "./lib/launch-env.mjs";
 import { certificateStatus, certificateHealthy, ensureCertificate, revokeCertificate } from "./lib/cert.mjs";
 import { ensureUiService, removeUiServiceTask, uiServiceStatus, PANEL_PORT } from "./lib/ui-service.mjs";
-import { hostStatus, setHost, reconcileHosts, startHostWatchdog } from "./lib/hosts.mjs";
+import { hostStatus, setHost, setSkinWithDynamic, reconcileHosts, startHostWatchdog } from "./lib/hosts.mjs";
 import { slashHostStatus, setSlashHost, reconcileSlashHost, startSlashWatchdog } from "./lib/slash-host.mjs";
 import { createGitBadgePoller } from "./lib/git-badge.mjs";
 import { createInjectionLifecycle } from "./lib/injection-lifecycle.mjs";
@@ -216,14 +216,17 @@ function createProductionSwitches(options) {
       },
       set: (enabled) => injection.execute(enabled ? "enable" : "disable")
     },
-    skin: { status: () => hostStatus().skin, set: async (enabled) => (await setHost("skin", enabled)).skin },
+    skin: { status: () => hostStatus().skin, set: async (enabled) => (await setSkinWithDynamic(enabled)).skin },
     dashboard: { status: () => hostStatus().dashboard, set: async (enabled) => (await setHost("dashboard", enabled)).dashboard },
     slash: { status: slashHostStatus, set: setSlashHost }
   };
   const recover = {
     inject: () => injection.execute("recover"),
     async skin() {
-      try { await reconcileHosts(); } finally { startHostWatchdog(); }
+      try {
+        await reconcileHosts();
+        await setSkinWithDynamic(hostStatus().skin.enabled, { recover: true });
+      } finally { startHostWatchdog(); }
       return hostStatus().skin;
     },
     dashboard: () => hostStatus().dashboard,

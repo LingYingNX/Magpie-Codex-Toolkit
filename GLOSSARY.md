@@ -11,3 +11,9 @@
 **宿主进程托管** — 对皮肤、任务仪表盘和 Codex 斜杠技能的后台宿主进行启动、监管、自动恢复和关闭的过程；各宿主保有其功能就绪和卸载确认语义。
 
 **CDP 会话生命周期** — 对 Codex 页面接管会话进行连接、载荷注册、就绪确认、断线恢复及停止的全过程，包含当前会话的执行结果和刷新协调。
+
+**动态壁纸模块边界（dynamic wallpaper context）** — 独立于静态皮肤的动态壁纸状态、目录扫描、宿主进程与渲染层：`hosts/dynamic-wallpaper/*` 和 `hosts/skin/dynamic-wallpaper.js`，仅持久化到 `codexSkin.dynamic.v1`，通过 `html.codex-dyn-on` 与静态壁纸互斥显示但保留静态配置。
+
+**可嵌入壁纸目录（embeddable wallpaper catalog）** — 扫描 Wallpaper Engine `project.json` 后仅保留可直接内嵌渲染的 `video`（mp4/webm）与 `web`（html）两类项目；`scene`、`preset` 及入口缺失项目不计入列表只计入跳过数。
+
+**虚拟资源映射与字节范围流（virtual resource mapping & range streaming）** — 以 `https://we-wallpaper.local/` 作为本地壁纸资源的虚拟源，由动态壁纸宿主通过 CDP `Fetch` 域拦截并读取磁盘字节返回（支持 `Range` / `206` / `416` 及路径越界校验），避免本地 HTTP 端口与自签证书。
