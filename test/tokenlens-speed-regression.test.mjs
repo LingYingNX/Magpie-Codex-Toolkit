@@ -7,11 +7,11 @@ import test from "node:test";
 import { readThreadTelemetry } from "../hosts/tokenlens/standalone/rollout-history.mjs";
 
 // Execute the production closure up to its DOM installation, exposing only the functions under test.
-function loadTokenLens(previousRuntime) {
+function loadTokenLens(previousRuntime, document = { documentElement: { lang: "zh" }, hidden: false, querySelectorAll: () => [] }) {
   const source = fs.readFileSync(new URL("../hosts/tokenlens/tokenlens.js", import.meta.url), "utf8");
   const install = source.indexOf("\n  codexPlusUsageInstallStyle();");
   assert.ok(install > 0);
-  const context = vm.createContext({ window: { __codexPlusThroughputStatusLineRuntime: previousRuntime }, document: { documentElement: { lang: "zh" } } });
+  const context = vm.createContext({ window: { __codexPlusThroughputStatusLineRuntime: previousRuntime }, document });
   vm.runInContext(source.slice(0, install) + `
     globalThis.testApi = {
       create: codexPlusUsageCreateTurn, event: codexPlusUsageApplyEvent,
@@ -19,6 +19,7 @@ function loadTokenLens(previousRuntime) {
       visible: (turn, item, units, at, han = units) =>
         codexPlusUsageRecordVisibleOutput(turn, item, { units, han }, at),
       visibleTokens: codexPlusUsageVisibleTokens,
+      sampleVisible: codexPlusUsageSampleVisibleOutput,
       chartScale: codexPlusUsageChartScale, chartMax: codexPlusUsageChartAxisMax,
       attribution: codexPlusUsageAttributionFromMagpieRows,
       seed: codexPlusUsageSeedHistoryTurn, state: codexPlusUsageState,
@@ -159,6 +160,34 @@ test("visible output updates live and average speed before usage settles", () =>
   assert.equal(api.snapshot(next, 11000).averageSpeed, null);
 });
 
+test("visible reply sampling matches current Codex DOM without a turn attribute", () => {
+  let text = "这是用于测量吞吐速度的中文回复正文。";
+  const item = {
+    getAttribute: (name) => name === "data-response-update-thread" ? "dom-thread" : null,
+  };
+  const markdown = {
+    get textContent() { return text; },
+    getClientRects: () => [{}],
+    closest: (selector) => selector.includes("data-response-update-host") ? item
+      : selector === "[data-response-update-item]" ? { getAttribute: () => "message-1" } : null,
+  };
+  const document = {
+    documentElement: { lang: "zh" },
+    hidden: false,
+    querySelectorAll: (selector) => selector.includes("assistant-message") ? [markdown] : [],
+  };
+  const api = loadTokenLens(undefined, document);
+  const turn = api.create("dom-thread", "turn-dom", 1000);
+  api.sampleVisible(turn, 2000);
+  text += "。".repeat(200);
+  api.sampleVisible(turn, 4000);
+  api.event(turn, "turn/completed", { turn: { durationMs: 3000, status: "completed" } }, 4000);
+  const snapshot = api.snapshot(turn, 4000);
+  assert.equal(snapshot.completed, true);
+  assert.equal(snapshot.speedSource, "visible");
+  assert.ok(snapshot.speed > 0);
+});
+
 test("a tool breaks the output window without resetting the current turn average", () => {
   const api = loadTokenLens();
   const turn = api.create("tool-thread", "turn-1", 1000);
@@ -251,7 +280,7 @@ test("a newly attached TokenLens disposes the previous runtime before installing
   let disposed = 0;
   const api = loadTokenLens({ version: 52, dispose() { disposed++; } });
   assert.equal(disposed, 1);
-  assert.equal(api.version, 53);
+  assert.equal(api.version, 54);
 });
 
 test("standalone host activates the current version over a styled older runtime and skips the matching version", async () => {
@@ -272,7 +301,7 @@ test("standalone host activates the current version over a styled older runtime 
   assert.match(queries[0], /__codexPlusThroughputStatusLineRuntime\?\.version/);
   assert.equal(queries[1], adapter + "\n" + plugin);
   queries.length = 0;
-  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 53, style: true }; };
+  cdp.evaluate = async (expression) => { queries.push(expression); return { runtime: true, version: 54, style: true }; };
   assert.equal(await activate(cdp), false);
   assert.equal(queries.length, 1);
 });

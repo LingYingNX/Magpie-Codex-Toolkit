@@ -58,7 +58,7 @@
   const codexPlusUsageStatusLineId = "codex-plus-throughput-statusline";
   const codexPlusUsagePopoverId = "codex-plus-throughput-popover";
   const codexPlusUsageStyleId = "codex-plus-throughput-statusline-style";
-  const codexPlusUsageVersion = 53;
+  const codexPlusUsageVersion = 54;
   const codexPlusUsageThemeKey = "tokenlens-theme";
   const codexPlusUsageGlobalApiKey = "__codexDailyTokenUsage";
   const codexPlusUsageDailyLedgerKey = "tokenlens-daily-usage";
@@ -1182,6 +1182,7 @@
     }
 
     if (method === "turn/completed") {
+      codexPlusUsageSampleVisibleOutput(turn, at);
       const completedAt = codexPlusUsageNumber(data.turn?.completedAt);
       const durationMs = codexPlusUsageNumber(data.turn?.durationMs);
       const end = completedAt != null ? completedAt * 1000 : (durationMs != null ? turn.startedAt + durationMs : at);
@@ -1257,8 +1258,8 @@
     return { units: han + other / 4, han };
   }
 
-  function codexPlusUsageRecordVisibleOutput(turn, item, { units, han }, at) {
-    if (!turn || turn.completedAt != null || !item || units <= 0) return;
+  function codexPlusUsageRecordVisibleOutput(turn, item, { units, han }, at, allowCompleted = false) {
+    if (!turn || (turn.completedAt != null && !allowCompleted) || !item || units <= 0) return;
     const previous = turn.visibleOutput;
     if (!previous || previous.item !== item || units < previous.units
         || previous.at < turn.visibleBoundaryAt || at - previous.at > codexPlusUsageSpeedWindowMs) {
@@ -1283,15 +1284,15 @@
 
   function codexPlusUsageSampleVisibleOutput(turn, now) {
     if (!turn?.turnId || turn.completedAt != null || document.hidden) return;
-    const selector = '[data-response-update-host="local"][data-response-update-item]';
-    const markdown = Array.from(document.querySelectorAll(`${selector} [data-markdown-text-style]`)).findLast((node) => {
-      const item = node.closest(selector);
-      return item?.getAttribute("data-response-update-thread") === turn.threadId &&
-        item.getAttribute("data-response-update-turn") === turn.turnId && node.getClientRects().length;
+    const selector = '[data-response-update-host="local"][data-response-update-thread] [data-markdown-text-style="assistant-message"]';
+    const markdown = Array.from(document.querySelectorAll(selector)).findLast((node) => {
+      const item = node.closest("[data-response-update-host][data-response-update-thread]");
+      return item?.getAttribute("data-response-update-thread") === turn.threadId && node.getClientRects().length;
     });
-    if (markdown) codexPlusUsageRecordVisibleOutput(turn,
-      markdown.closest(selector).getAttribute("data-response-update-item"),
-      codexPlusUsageVisibleTokens(markdown.textContent || ""), now);
+    if (!markdown) return;
+    const item = markdown.closest("[data-response-update-item]");
+    const itemId = item?.getAttribute("data-response-update-item");
+    if (itemId) codexPlusUsageRecordVisibleOutput(turn, itemId, codexPlusUsageVisibleTokens(markdown.textContent || ""), now);
   }
 
   function codexPlusUsageVisibleSpeed(turn, now) {
