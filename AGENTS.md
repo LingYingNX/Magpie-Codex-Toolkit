@@ -2,6 +2,7 @@
 <!-- Managed by agent: keep sections and order; edit content, not structure -->
 <!-- Last updated: 2026-12-26 | Last verified: 2026-12-26 | Git: main 101e5ad -->
 <!-- Freshness is tracked by Last verified + npm run check / npm test -->
+> 诊断 Codex 斜杠菜单技能重复或来源时，运行 `node tools/inspect-codex-skills.mjs [技能名]`（只读连 CDP 9229，列出全部路径来源与 __codex* 注入脚本，退出码非 0 表示有同名启用技能重复）；它会触发 skills 查询重新拉取，若本地技能缓存未刷新，需在窗口里对 `l.b(conn, hostId, cwds, {forceReload:true})` 强制刷新。
 
 # AGENTS.md
 
@@ -148,3 +149,4 @@ README.md            method, scope, known limits
 
 ## When instructions conflict
 The nearest `AGENTS.md` wins. Explicit user prompts override files.
+

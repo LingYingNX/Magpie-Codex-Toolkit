@@ -6,7 +6,7 @@
   "main": "./index.mjs",
   "scripts": {
     "test": "node --test test/",
-    "check": "node --check index.mjs && node --check lib/atomic.mjs && node --check lib/injection-lifecycle.mjs && node --check lib/panel-switches.mjs && node --check lib/daemon-lifecycle.mjs && node --check lib/host-supervisor.mjs && node --check hosts/tokenlens/tokenlens.js && node --check lib/toml.mjs && node --check lib/config.mjs && node --check lib/takeover.mjs && node --check lib/compat-resolver.mjs && node --check lib/chatgpt-compat.mjs && node --check lib/virtual-auth.mjs && node --check lib/compat-daemon.mjs && node --check lib/launch-env.mjs && node --check lib/cert.mjs && node --check lib/tls-bundle.mjs && node --check lib/hosts.mjs && node --check lib/slash-host.mjs && node --check lib/slash-skills.js && node --check lib/git-badge.mjs && node --check lib/ui-service.mjs && node --check lib/hidden-command.mjs && node --check lib/unlock.js && node --check page/boot.js && node --check hosts/skin/skin.js && node --check hosts/dynamic-wallpaper/dynamic-wallpaper-host.mjs && node --check hosts/dynamic-wallpaper/catalog.mjs && node --check hosts/dynamic-wallpaper/media-range.mjs && node --check hosts/dynamic-wallpaper/web-bundle.mjs && node --check hosts/skin/dynamic-wallpaper.js"
+    "check": "node --check index.mjs && node --check lib/atomic.mjs && node --check lib/injection-lifecycle.mjs && node --check lib/panel-switches.mjs && node --check lib/daemon-lifecycle.mjs && node --check lib/host-supervisor.mjs && node --check hosts/tokenlens/tokenlens.js && node --check lib/toml.mjs && node --check lib/config.mjs && node --check lib/takeover.mjs && node --check lib/compat-resolver.mjs && node --check lib/chatgpt-compat.mjs && node --check lib/virtual-auth.mjs && node --check lib/compat-daemon.mjs && node --check lib/launch-env.mjs && node --check lib/cert.mjs && node --check lib/tls-bundle.mjs && node --check lib/hosts.mjs && node --check lib/slash-host.mjs && node --check lib/slash-skills.js && node --check lib/git-badge.mjs && node --check lib/ui-service.mjs && node --check lib/hidden-command.mjs && node --check lib/unlock.js && node --check page/boot.js && node --check hosts/skin/skin.js && node --check hosts/dynamic-wallpaper/dynamic-wallpaper-host.mjs && node --check hosts/dynamic-wallpaper/catalog.mjs && node --check hosts/dynamic-wallpaper/media-range.mjs && node --check hosts/dynamic-wallpaper/web-bundle.mjs && node --check hosts/skin/dynamic-wallpaper.js && node --check tools/inspect-codex-skills.mjs"
   },
   "license": "MIT",
   "engines": {
@@ -51,3 +51,4 @@
     }
   }
 }
+
