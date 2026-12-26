@@ -26,11 +26,6 @@
 > No TypeScript compiler, linter or formatter is configured. Use the verified commands below for this JavaScript project.
 > `npm run check` + `npm test` are enforced by a tracked `.githooks/pre-commit`; enable once per clone: `git config core.hooksPath .githooks`.
 
-## Response Style
-- Answer first, elaborate only if needed. No sycophantic openers.
-- For yes/no or status questions, lead with the answer.
-- Skip preamble. Match response length to task complexity.
-
 ## Workflow
 1. **Before coding**: read this file, `GLOSSARY.md` and `README.md`; the plugin is loaded by magpie from `E:/codex目录/codex工具箱`.
 2. **After each change**: `npm run check` then `npm test`; paste the output as evidence.

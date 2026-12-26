@@ -21,6 +21,9 @@ hosts/tokenlens/standalone/tokenlens-host.log
 # 代理工具生成的校验缓存
 .agents/
 
+# Serena 本地记忆与索引缓存（本机工具产物，不入库）
+.serena/
+
 # 验收产物里的重物：截图证据与从 asar 抽出的厂商代码不入库
 qa/**/evidence/
 qa/**/asar/
