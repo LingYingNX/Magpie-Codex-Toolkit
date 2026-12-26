@@ -15,6 +15,7 @@ import {
 import { buildWallpaperWebBundle } from "./web-bundle.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SKIN_PAYLOAD_PATH = path.resolve(HERE, "..", "skin", "skin.js");
 const PAYLOAD_PATH = path.resolve(HERE, "..", "skin", "dynamic-wallpaper.js");
 const GLOBAL_KEY = "__codexDynWallpaperRuntime";
 const VIRTUAL_FETCH_PATTERN = "https://we-wallpaper.local/*";
@@ -104,10 +105,10 @@ export class CdpClient {
   }
 }
 
-async function findMainPageTarget(port) {
+export async function findMainPageTargets(port) {
   const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) });
   const list = await res.json();
-  return list.find((t) => t.type === "page" && t.url.startsWith("app://")) || null;
+  return list.filter((t) => t.type === "page" && t.url.startsWith("app://") && t.webSocketDebuggerUrl);
 }
 
 export async function readLimitedTextFile(project, relativePath, maxBytes) {
@@ -314,11 +315,13 @@ export function createDynamicWallpaperHost(options = {}) {
     return { done, executedThisRound, completed: state.slots.size, total: slotOrder.length };
   }
 
+  const readyPages = new Set();
   async function runSession(pageTarget) {
     const verRes = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) });
     const ver = await verRes.json();
     const cdp = await connectImpl(ver.webSocketDebuggerUrl);
     let pageSessionId = null;
+    const skinSource = () => fs.readFileSync(SKIN_PAYLOAD_PATH, "utf8");
     const source = () => fs.readFileSync(PAYLOAD_PATH, "utf8");
     const sourceVersion = () => (source().match(/var VERSION = "([^"]+)"/) || [])[1];
     let heartbeat = null;
@@ -334,6 +337,8 @@ export function createDynamicWallpaperHost(options = {}) {
     const activateOnPage = async () => {
       await cdp.send("Runtime.enable", {}, pageSessionId);
       await cdp.send("Page.enable", {}, pageSessionId);
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: skinSource() }, pageSessionId);
+      await cdp.send("Runtime.evaluate", { expression: skinSource(), returnByValue: true, awaitPromise: true }, pageSessionId);
       await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: source() }, pageSessionId);
       await cdp.send("Runtime.evaluate", { expression: source(), returnByValue: true, awaitPromise: true }, pageSessionId);
       await cdp.send("Fetch.enable", { patterns: [{ urlPattern: VIRTUAL_FETCH_PATTERN, requestStage: "Request" }] }, pageSessionId);
@@ -342,8 +347,8 @@ export function createDynamicWallpaperHost(options = {}) {
     try {
       const attached = await cdp.send("Target.attachToTarget", { targetId: pageTarget.id, flatten: true });
       pageSessionId = attached.sessionId;
-      reportStatus("waiting");
       await activateOnPage();
+      readyPages.add(pageTarget.id);
       reportStatus("ready");
       log(`已附着主页面 ${pageTarget.id}，动态壁纸载荷已注入`);
       // Electron 下多个 CDP 客户端同时附着同一页面时 Runtime.addBinding 的 bindingCalled 会串到别的会话，
@@ -416,30 +421,33 @@ export function createDynamicWallpaperHost(options = {}) {
       if (hotSwapTimer) clearInterval(hotSwapTimer);
       try { await cdp.send("Fetch.disable", {}, pageSessionId); } catch { }
       cdp.close();
-      reportStatus("waiting");
+      readyPages.delete(pageTarget.id);
+      if (!readyPages.size) reportStatus("waiting");
     }
   }
 
   async function run() {
     log(`动态壁纸宿主启动（端口 ${port}）`);
     reportStatus("waiting");
+    const sessions = new Map();
     while (!shuttingDown) {
-      let page = null;
-      while (!shuttingDown && !page) {
-        try { page = await findMainPageTarget(port); } catch { page = null; }
-        if (!page) {
-          reportStatus("waiting");
-          await sleepImpl(2000);
-        }
+      let pages = [];
+      try { pages = await findMainPageTargets(port); } catch { pages = []; }
+      for (const page of pages) {
+        if (sessions.has(page.id)) continue;
+        const task = runSession(page).catch((error) => {
+          log(`窗口会话结束 ${page.id}：${error?.message || error}`);
+          if (!readyPages.size) reportStatus("error", String(error?.message || error));
+        }).finally(() => sessions.delete(page.id));
+        sessions.set(page.id, task);
+        log(`发现主页面 ${page.id}，已加入动态壁纸会话`);
       }
-      if (shuttingDown) break;
-      try {
-        await runSession(page);
-      } catch (error) {
-        log(`会话结束：${error?.message || error}`);
-        reportStatus("error", String(error?.message || error));
-      }
-      if (!shuttingDown) await sleepImpl(2000);
+      if (!sessions.size) reportStatus("waiting");
+      if (readyPages.size) reportStatus("ready");
+      await sleepImpl(2000);
+    }
+    if (sessions.size) {
+      await Promise.allSettled(sessions.values());
     }
   }
 

@@ -30,7 +30,7 @@
 
   var previous = window[GLOBAL_KEY];
   if (previous) {
-    if (previous.version === VERSION) { previous.ensure(); return; }
+    if (previous.version === VERSION && previous.merged?.reloadState) { previous.ensure(); return; }
     /* 旧版本实例必须先收摊：否则它的 MutationObserver 和面板会一直活着 */
     try { if (previous.shutdown) previous.shutdown(); } catch (e) { }
   }
@@ -85,7 +85,7 @@
           if (Object.prototype.hasOwnProperty.call(o.controls, k)) state.controls[k] = Number(o.controls[k]);
         }
       }
-      if (o && typeof o.activeSlot === "number" && o.activeSlot >= 0 && o.activeSlot < SLOTS) state.activeSlot = o.activeSlot;
+      if (o && (o.activeSlot === null || (Number.isInteger(o.activeSlot) && o.activeSlot >= 0 && o.activeSlot < SLOTS))) state.activeSlot = o.activeSlot;
       if (o && typeof o.enabled === "boolean") state.enabled = o.enabled;
     } catch (e) { }
   }
@@ -904,6 +904,12 @@
       saveState();
       renderSwitch();
       applyWallpaper();
+      /* 通知合并面板内的动态壁纸运行时立即跟随总开关启停 */
+      try {
+        if (window.__codexDynWallpaperRuntime && typeof window.__codexDynWallpaperRuntime.onMasterSwitchChange === "function") {
+          window.__codexDynWallpaperRuntime.onMasterSwitchChange(state.enabled);
+        }
+      } catch (e) { }
     });
     var upd = document.createElement("button");
     upd.type = "button";
@@ -977,6 +983,7 @@
       toSlider: toSlider,
       fromSlider: fromSlider,
       getState: function () { return clone(state); },
+      reloadState: function () { loadState(); renderSwitch(); applyWallpaper(); },
       getThumbUrl: function (i) { return urls[i] || ""; },
       getHintText: function () { return HINT_TEXT; },
       pickFile: function (slot) { pickFile(slot); },

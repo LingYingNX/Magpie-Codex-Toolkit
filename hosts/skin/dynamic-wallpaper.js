@@ -5,7 +5,8 @@
    - 脚本执行统一交给宿主走 CDP Runtime.evaluate，本文件不使用 eval / new Function。 */
 (function () {
   "use strict";
-  var VERSION = "2.1.1";
+  var VERSION = "2.1.17";
+  var UI_REV = "2026-12-26-message-glass";
   var GLOBAL_KEY = "__codexDynWallpaperRuntime";
   var LS_KEY = "codexSkin.dynamic.v1";
   var STYLE_ID = "codex-dyn-wallpaper-style";
@@ -28,6 +29,16 @@
     { key: "positionX", label: "左右移动" },
     { key: "positionY", label: "上下移动" }
   ];
+  var SURFACE_CONTROLS = [
+    { key: "sidebarTransparency", label: "侧边栏透明度", initial: 30 },
+    { key: "sidebarBlur", label: "侧边栏模糊度", initial: 30 },
+    { key: "composerTransparency", label: "输入框透明度", initial: 15 },
+    { key: "composerBlur", label: "输入框模糊度", initial: 25 },
+    { key: "highlightHue", label: "左侧高亮颜色", initial: 59, divider: true },
+    { key: "highlightStrength", label: "左侧高亮强度", initial: 40 },
+    { key: "textHue", label: "文字颜色", initial: 0 },
+    { key: "textVisibility", label: "工作区文字可见", initial: 48 }
+  ];
 
   var previous = window[GLOBAL_KEY];
   if (previous) {
@@ -36,6 +47,7 @@
   }
 
   var state = { enabled: false, activeId: null, controlsById: {}, controls: clone(DEFAULT_CONTROLS), customDir: null };
+  state.surfaces = Object.fromEntries(SURFACE_CONTROLS.map(function (c) { return [c.key, c.initial]; }));
   var lastStaticActiveSlot = undefined;
   var staticPollTimer = null;
   var catalog = null;
@@ -44,7 +56,6 @@
   var page = 0;
   var observer = null;
   var syncTimer = null;
-  var saveTimer = null;
   var watchdogTimer = null;
   var lastHostPing = Date.now();
   var hostConnected = false;
@@ -54,6 +65,10 @@
   var rpcSeq = 0;
   var pendingRpc = {};
   var disposed = false;
+  var syncChannel = null;
+  var syncSource = Math.random().toString(36).slice(2) + Date.now();
+  var syncPollTimer = null;
+  var lastSyncedRaw = null;
 
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
   function clamp(n, a, b) { n = Number(n); if (!isFinite(n)) n = a; return Math.min(b, Math.max(a, n)); }
@@ -104,15 +119,18 @@
     return normalizeControls(state.controls);
   }
 
-  function loadState() {
-    try {
-      var raw = localStorage.getItem(LS_KEY);
-      if (!raw) return;
-      var o = JSON.parse(raw);
-      if (!o || typeof o !== "object") return;
+  function adoptState(o) {
+    if (!o || typeof o !== "object") return false;
       if (typeof o.enabled === "boolean") state.enabled = o.enabled;
       if (typeof o.activeId === "string" || o.activeId === null) state.activeId = o.activeId;
       if (typeof o.customDir === "string" || o.customDir === null) state.customDir = o.customDir;
+      SURFACE_CONTROLS.forEach(function (c) {
+        var value = o.surfaces && o.surfaces[c.key];
+        if (c.key === "textVisibility" && !Number.isFinite(value) && Number.isFinite(o.surfaces?.glassTransparency)) {
+          value = 100 - o.surfaces.glassTransparency;
+        }
+        if (Number.isFinite(value)) state.surfaces[c.key] = round(clamp(value, 0, 100));
+      });
       if (o.controlsById && typeof o.controlsById === "object") {
         for (var id in o.controlsById) {
           if (Object.prototype.hasOwnProperty.call(o.controlsById, id)) state.controlsById[id] = normalizeControls(o.controlsById[id]);
@@ -121,18 +139,72 @@
         if (typeof o.activeId === "string" && o.activeId) state.controlsById[o.activeId] = normalizeControls(o.controls);
       }
       syncActiveControlsFromMap();
+    return true;
+  }
+
+  function loadState() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (raw) adoptState(JSON.parse(raw));
     } catch (e) { }
   }
   function persistableState() {
-    return { enabled: state.enabled, activeId: state.activeId, controlsById: state.controlsById, customDir: state.customDir };
+    return { enabled: state.enabled, activeId: state.activeId, controlsById: state.controlsById, customDir: state.customDir, surfaces: state.surfaces };
   }
   function saveStateNow() {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    try { localStorage.setItem(LS_KEY, JSON.stringify(persistableState())); } catch (e) { }
+    try {
+      var snapshot = persistableState();
+      var raw = JSON.stringify(snapshot);
+      localStorage.setItem(LS_KEY, raw);
+      lastSyncedRaw = raw;
+      if (syncChannel) syncChannel.postMessage({ source: syncSource, state: snapshot });
+    } catch (e) { }
   }
-  function saveStateDebounced() {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveStateNow, 200);
+
+  function applyExternalState(snapshot) {
+    var raw = JSON.stringify(snapshot);
+    if (disposed || raw === lastSyncedRaw || !adoptState(snapshot)) return;
+    lastSyncedRaw = raw;
+    ensureStyle();
+    if (mergedRoot) renderBody();
+    syncPlayer();
+  }
+
+  function onStorage(event) {
+    if (event.key === "codexSkin.v1" && event.newValue) {
+      skinApi()?.reloadState?.();
+      if (mergedRoot) { renderStaticSlots(); renderControls(); }
+      syncPlayer();
+      return;
+    }
+    if (event.key !== LS_KEY || !event.newValue) return;
+    try { applyExternalState(JSON.parse(event.newValue)); } catch (e) { }
+  }
+
+  function startStateSync() {
+    window.addEventListener("storage", onStorage);
+    try { lastSyncedRaw = localStorage.getItem(LS_KEY); } catch (e) { lastSyncedRaw = null; }
+    syncPollTimer = setInterval(function () {
+      if (disposed) return;
+      var raw = null;
+      try { raw = localStorage.getItem(LS_KEY); } catch (e) { return; }
+      if (!raw || raw === lastSyncedRaw) return;
+      try { applyExternalState(JSON.parse(raw)); } catch (e) { }
+    }, 250);
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        syncChannel = new BroadcastChannel("codexSkin.dynamic.v1");
+        syncChannel.addEventListener("message", function (event) {
+          if (event.data && event.data.source !== syncSource) applyExternalState(event.data.state);
+        });
+      } catch (e) { syncChannel = null; }
+    }
+  }
+
+  function stopStateSync() {
+    window.removeEventListener("storage", onStorage);
+    if (syncPollTimer) { clearInterval(syncPollTimer); syncPollTimer = null; }
+    if (syncChannel) { try { syncChannel.close(); } catch (e) { } syncChannel = null; }
   }
 
   function hostCall(action, args) {
@@ -170,9 +242,44 @@
     }
   }
 
+  function sliderColor(key, value) {
+    if (key !== "highlightHue" && key !== "textHue") return null;
+    var text = key === "textHue";
+    if (text && value === 0) return { css: "#fff", label: "白色" };
+    var hue = round(text ? (value - 1) * 360 / 99 : value * 3.6);
+    return { css: "hsl(" + hue + (text ? " 95% 80%)" : " 90% 60%)"), label: "色相 " + hue + "°" };
+  }
+
   function surfaceCss() {
     var sel = "html." + ON_CLASS;
+    var active = "html:is(.codex-skin-on, ." + ON_CLASS + ") ";
+    function background(target, color, transparency, blur) {
+      return active + target + " {" +
+        "background-color: rgb(from " + color + " r g b / " + (100 - transparency) + "%) !important;" +
+        "backdrop-filter: " + (blur ? "blur(" + fromSlider("blur", blur) + "px)" : "none") + " !important; }";
+    }
+    var s = state.surfaces;
+    var glassBlur = s.textVisibility ? 18 : 0;
+    var selected = active + 'aside.app-shell-left-panel [data-app-action-sidebar-thread-selected="true"]';
+    var accent = sliderColor("highlightHue", s.highlightHue).css;
+    var assistant = '[data-response-update-item] [data-markdown-text-style="assistant-message"]:not(:empty)';
+    var user = '[data-user-message-bubble][data-user-message-has-prompt="true"]';
+    var messages = active + ":is(" + assistant + ", " + user + ")";
     return [
+      // Chromium 在 clip-path 处截断背景采样，改用圆角溢出裁剪才能模糊输入框后的内容。
+      (s.composerBlur || glassBlur) ? active + 'main[data-app-shell-main-surface][class~="[clip-path:border-box]"]:has([class*="ComposerLayoutRoot"], [data-response-update-item], [data-user-message-bubble]) { clip-path: none !important; overflow: clip !important; }' : "",
+      background("aside.app-shell-left-panel", "var(--color-surface)", s.sidebarTransparency, s.sidebarBlur),
+      background('[class*="ComposerLayoutRoot"]', "var(--color-background-composer-surface, var(--color-surface))", s.composerTransparency, s.composerBlur),
+      selected + " { background-color: rgb(from " + accent + " r g b / " + s.highlightStrength + "%) !important; }",
+      selected + ', ' + selected + ' [data-app-action-sidebar-thread-title] { color: #fff !important; }',
+      messages + " { color: " + sliderColor("textHue", s.textHue).css + " !important; }",
+      active + user + ' [data-markdown-text-tone="user-message"] { color: inherit !important; }',
+      // 玻璃只包正文，不改变消息高度、工具栏位置和文字选区。
+      active + assistant + " { position: relative; isolation: isolate; width: fit-content; max-width: 100%; }",
+      active + assistant + '::before { content: ""; position: absolute; inset: -6px -10px; z-index: -1; border-radius: 5px; pointer-events: none; }',
+      background(assistant + "::before", "#0c121c", 100 - s.textVisibility, glassBlur),
+      background(user, "#0c121c", 100 - s.textVisibility, glassBlur),
+      active + user + " { border-radius: 5px !important; }",
       sel + " [class*=\"app-shell-content-fade\"]:not([class*=\"contents\"]) { opacity: 0 !important; }",
       sel + " { background-color: #14121a !important; }",
       sel + " body { background-color: transparent !important; }",
@@ -195,11 +302,13 @@
     "#codex-skin-section .cs-card { border-radius: 5px !important; padding: 12px !important; }",
     "#codex-skin-section .cs-card.cs-off { opacity: 1; }",
     "#" + SECTION_ID + " { box-sizing: border-box; color: #DFDFDF; font-size: 13px; margin-bottom: 0; padding: 2px 0 0; }",
-    "#" + SECTION_ID + " .cdw-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(240px, 1fr); gap: 12px 18px; align-items: start; padding: 0 2px; }",
+    "#" + SECTION_ID + " .cdw-layout { display: grid; grid-template-columns: minmax(0, 2.05fr) minmax(235px, 1fr); gap: 12px 18px; align-items: start; padding: 0 2px; }",
+    "#" + SECTION_ID + " .cdw-left { min-width: 0; }",
     "@media (max-width: 1000px) { #" + SECTION_ID + " .cdw-layout { grid-template-columns: 1fr; } }",
     "#" + SECTION_ID + " .cdw-static-slots { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }",
     "#" + SECTION_ID + " .cdw-divider { height: 1px; background: rgba(255,255,255,.12); margin: 10px 0; }",
-    "#" + SECTION_ID + " .cdw-dyn-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-auto-rows: max-content; gap: 8px; align-content: start; }",
+    "#" + SECTION_ID + " .cdw-dyn-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(5, auto); grid-auto-rows: auto; gap: 8px; align-content: stretch; }",
+    "#" + SECTION_ID + " .cdw-dyn-grid > .cdw-placeholder { aspect-ratio: 16 / 9; visibility: hidden; pointer-events: none; border: 0; }",
     "#" + SECTION_ID + " .cs-slot { position: relative; display: block; min-width: 0; aspect-ratio: 16 / 9; padding: 0; border: 1px solid rgba(255,255,255,.14); border-radius: 5px; background: rgba(255,255,255,.035); overflow: hidden; cursor: pointer; color: #DFDFDF; font: inherit; text-align: left; transition: border-color .15s ease; }",
     "#" + SECTION_ID + " .cs-slot:hover { border-color: rgba(255,255,255,.3); }",
     "#" + SECTION_ID + " .cs-slot.cs-active { border-color: #5B6BFF; box-shadow: 0 0 0 1px #5B6BFF inset; }",
@@ -212,16 +321,21 @@
     "#" + SECTION_ID + " .cs-slot:hover .cs-del { display: flex; }",
     "#" + SECTION_ID + " .cs-slot .cdw-type { position: absolute; right: 3px; bottom: 3px; padding: 1px 5px; border-radius: 999px; font-size: 10px; line-height: 14px; background: rgba(12,14,20,.82); color: #E6E8F0; }",
     "#" + SECTION_ID + " .cs-slot .cdw-title { display: none; }",
-    "#" + SECTION_ID + " .cs-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; }",
-    "#" + SECTION_ID + " .cdw-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 34px; align-items: center; gap: 8px; }",
+    "#" + SECTION_ID + " .cs-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; align-content: start; }",
+    "#" + SECTION_ID + " .cdw-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 34px; align-items: center; gap: 8px; }",
+    "#" + SECTION_ID + " .cdw-rows .cdw-divider { margin: 4px 0; }",
     "#" + SECTION_ID + " .cs-label { font-size: 13px; line-height: 18px; font-weight: 500; color: #DFDFDF; white-space: nowrap; }",
     "#" + SECTION_ID + " .cs-val { height: 22px; line-height: 22px; text-align: center; font-size: 13px; color: #F2F4F8; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.14); border-radius: 5px; font-variant-numeric: tabular-nums; }",
     "#" + SECTION_ID + " .cs-range { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; background: transparent; cursor: pointer; }",
     "#" + SECTION_ID + " .cs-range::-webkit-slider-runnable-track { height: 3px; border-radius: 999px; background: rgba(255,255,255,.16); }",
     "#" + SECTION_ID + " .cs-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -5px; border: 0; border-radius: 50%; background: #5B6BFF; box-shadow: 0 0 0 1px rgba(0,0,0,.35); }",
     "#" + SECTION_ID + " .cs-range:hover::-webkit-slider-thumb { background: #7C89FF; }",
-    "#" + SECTION_ID + " .cdw-pager { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 10px 0 8px; font-size: 12px; color: rgba(255,255,255,.72); white-space: nowrap; }",
-    "#" + SECTION_ID + " .cdw-page-btn { width: 26px; height: 24px; border-radius: 5px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.06); color: #E6E8F0; cursor: pointer; }",
+    "#" + SECTION_ID + " .cdw-color .cs-range::-webkit-slider-runnable-track { height: 7px; background: linear-gradient(to right, var(--cdw-white, #f00 0%), #ff0 17%, #0f0 34%, #0ff 50%, #00f 67%, #f0f 84%, #f00); }",
+    "#" + SECTION_ID + " .cdw-color [data-key=textHue] { --cdw-white: #fff 5%, #f00 7%; }",
+    "#" + SECTION_ID + " .cdw-color .cs-range::-webkit-slider-thumb { margin-top: -3px; background: var(--cdw-color); border: 2px solid white; }",
+    "#" + SECTION_ID + " .cdw-color .cs-val { background: var(--cdw-color); border-color: rgba(255,255,255,.5); }",
+    "#" + SECTION_ID + " .cdw-pager { display: flex; align-items: center; justify-content: center; gap: 10px; max-width: 100%; margin: 10px 0 0; font-size: 12px; color: rgba(255,255,255,.78); white-space: nowrap; overflow: hidden; }",
+    "#" + SECTION_ID + " .cdw-page-btn { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 26px; padding: 0; border-radius: 5px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.07); color: #F2F4F8; font-size: 18px; font-weight: 600; line-height: 1; font-family: system-ui, sans-serif; cursor: pointer; }",
     "#" + SECTION_ID + " .cdw-page-btn:disabled { opacity: .35; cursor: default; }",
     "#" + SECTION_ID + " .cdw-foot-row { margin-top: 2px; padding-top: 2px; }",
     "#" + SECTION_ID + " .cs-reset { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; font-size: 13px; color: #DFDFDF; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.14); border-radius: 5px; cursor: pointer; }",
@@ -242,7 +356,8 @@
       el.id = STYLE_ID;
       (document.head || document.documentElement).appendChild(el);
     }
-    el.textContent = surfaceCss() + "\n" + CSS_EXTRA;
+    var css = surfaceCss() + "\n" + CSS_EXTRA;
+    if (el.textContent !== css) el.textContent = css;
   }
 
   function temperatureFilter(t) {
@@ -259,20 +374,88 @@
     if (!blurBox || !inner) return;
     var c = currentControls();
     var blurPx = clamp(c.blur, 0, 40);
-    var zoom = Math.max(1, clamp(c.scale, 50, 150) / 100);
-    var offsetX = (50 - clamp(c.positionX, 0, 100)) * (zoom - 1);
-    var offsetY = (50 - clamp(c.positionY, 0, 100)) * (zoom - 1);
+    var scale = clamp(c.scale, 50, 150) / 100;
+    var px = clamp(c.positionX, 0, 100) / 100;
+    var py = clamp(c.positionY, 0, 100) / 100;
     var bleed = blurPx > 0 ? Math.ceil(blurPx * 3) + 4 : 0;
-    // 高斯模糊独立作用在按 bleed 外扩的容器上，半径不受缩放影响，外扩边缘也不会混入底色。
-    blurBox.style.inset = bleed ? ("-" + bleed + "px") : "0px";
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    // 模糊层仅外扩采样盒，不加 transform；图像像素只按视口 vw/vh 计算，拉「模糊度」绝不改变画面大小和位置。
+    blurBox.style.left = (-bleed) + "px";
+    blurBox.style.top = (-bleed) + "px";
+    blurBox.style.width = (vw + bleed * 2) + "px";
+    blurBox.style.height = (vh + bleed * 2) + "px";
+    blurBox.style.right = "auto";
+    blurBox.style.bottom = "auto";
     blurBox.style.filter = temperatureFilter(c.temperature) + " saturate(" + (clamp(c.saturation, 0, 200) / 100) +
       ") contrast(" + (clamp(c.contrast, 0, 200) / 100) + ")" + (blurPx > 0 ? " blur(" + blurPx + "px)" : "");
-    inner.style.inset = bleed ? ("-" + bleed + "px") : "0px";
-    inner.style.width = bleed ? ("calc(100% + " + (bleed * 2) + "px)") : "100%";
-    inner.style.height = bleed ? ("calc(100% + " + (bleed * 2) + "px)") : "100%";
-    inner.style.transform = "translate(" + offsetX.toFixed(2) + "%, " + offsetY.toFixed(2) + "%) scale(" + zoom + ")";
-    inner.style.transformOrigin = "center center";
+    if (mountedType === "video") {
+      var video = inner.querySelector("video");
+      if (video) {
+        var ratio = (video.videoWidth > 0 && video.videoHeight > 0) ? (video.videoWidth / video.videoHeight) : (16 / 9);
+        var box = computeVideoLayout({ vw: vw, vh: vh, videoWidth: ratio * vh, videoHeight: vh, scale: scale, positionX: px * 100, positionY: py * 100 });
+        // Codex 全局样式给 video 设了 max-width:100% 和 height:auto，必须内联覆盖，否则外扩层变宽会把视频往右挤压缩放。
+        video.style.inset = "auto";
+        video.style.right = "auto";
+        video.style.bottom = "auto";
+        video.style.objectFit = box.objectFit;
+        video.style.maxWidth = box.maxWidth;
+        video.style.maxHeight = box.maxHeight;
+        video.style.minWidth = box.minWidth;
+        video.style.minHeight = box.minHeight;
+        video.style.left = (box.left + bleed) + "px";
+        video.style.top = (box.top + bleed) + "px";
+        video.style.width = box.width + "px";
+        video.style.height = box.height + "px";
+      }
+      inner.style.inset = "0px";
+      inner.style.left = "0px";
+      inner.style.top = "0px";
+      inner.style.width = "100%";
+      inner.style.height = "100%";
+      inner.style.transform = "none";
+      inner.style.overflow = "visible";
+    } else {
+      var zoom = Math.max(1, scale);
+      var offsetX = (50 - clamp(c.positionX, 0, 100)) * (zoom - 1);
+      var offsetY = (50 - clamp(c.positionY, 0, 100)) * (zoom - 1);
+      inner.style.left = bleed + "px";
+      inner.style.top = bleed + "px";
+      inner.style.right = "auto";
+      inner.style.bottom = "auto";
+      inner.style.width = vw + "px";
+      inner.style.height = vh + "px";
+      inner.style.transformOrigin = "center center";
+      inner.style.transform = "translate(" + offsetX.toFixed(2) + "%, " + offsetY.toFixed(2) + "%) scale(" + zoom + ")";
+      inner.style.overflow = "visible";
+    }
     layer.style.opacity = String(clamp(c.opacity, 0, 100) / 100);
+  }
+
+  function computeVideoLayout(input) {
+    var vw = Math.max(1, Number(input.vw) || 1);
+    var vh = Math.max(1, Number(input.vh) || 1);
+    var vwMedia = Number(input.videoWidth) > 0 ? Number(input.videoWidth) : vw;
+    var vhMedia = Number(input.videoHeight) > 0 ? Number(input.videoHeight) : vh;
+    var scale = clamp(input.scale == null ? 1 : input.scale, 0.5, 1.5);
+    var px = clamp(input.positionX == null ? 50 : input.positionX, 0, 100) / 100;
+    var py = clamp(input.positionY == null ? 50 : input.positionY, 0, 100) / 100;
+    var ratio = vwMedia / vhMedia;
+    var baseW = vw, baseH = vh;
+    if (ratio >= vw / vh) baseW = vh * ratio; else baseH = vw / ratio;
+    var w = baseW * scale;
+    var h = baseH * scale;
+    return {
+      left: -px * (w - vw),
+      top: -py * (h - vh),
+      width: w,
+      height: h,
+      objectFit: "fill",
+      maxWidth: "none",
+      maxHeight: "none",
+      minWidth: "0px",
+      minHeight: "0px"
+    };
   }
 
   function teardownPlayer() {
@@ -289,7 +472,12 @@
   function syncPlayer() {
     if (disposed) return;
     var root = document.documentElement;
-    var active = state.enabled && !!state.activeId && hostConnected;
+    var active = shouldRenderDynamic({
+      enabled: state.enabled,
+      activeId: state.activeId,
+      masterEnabled: readMasterSkinEnabled(),
+      hostConnected: hostConnected
+    });
     if (!active) {
       teardownPlayer();
       root.classList.remove(ON_CLASS);
@@ -333,6 +521,8 @@
       inner.appendChild(video);
       mountedType = "video";
       mountedId = item.id;
+      var onMeta = function () { applyPlayerStyle(); };
+      video.addEventListener("loadedmetadata", onMeta);
       var onVisibility = function () {
         if (document.visibilityState === "hidden") video.pause();
         else if (state.enabled && state.activeId === item.id) video.play().catch(function () { });
@@ -341,6 +531,7 @@
       video.play().catch(function () { });
       playerCleanup = function () {
         document.removeEventListener("visibilitychange", onVisibility);
+        video.removeEventListener("loadedmetadata", onMeta);
         try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) { }
         video.remove();
       };
@@ -494,11 +685,27 @@
     } catch (e) { return null; }
   }
 
+  function readMasterSkinEnabled() {
+    try {
+      var raw = JSON.parse(localStorage.getItem("codexSkin.v1") || "null");
+      return !raw || raw.enabled !== false;
+    } catch (e) { return true; }
+  }
+
+  function shouldRenderDynamic(input) {
+    return !!(input && input.enabled && input.activeId && input.masterEnabled !== false && input.hostConnected);
+  }
+
   function checkStaticInteraction() {
+    if (state.enabled) syncPlayer();
     var slot = readStaticSlot();
     var changed = lastStaticActiveSlot !== undefined && slot !== lastStaticActiveSlot && slot !== null;
     lastStaticActiveSlot = slot;
     if (changed && state.enabled) disableDynamic();
+  }
+
+  function onWindowResize() {
+    if (!disposed && mountedId) applyPlayerStyle();
   }
 
   function onDocumentClickCapture(ev) {
@@ -530,16 +737,26 @@
     return null;
   }
 
+  function renderValue(input, box, key, value) {
+    var color = sliderColor(key, value);
+    if (!color) { box.textContent = String(value); return; }
+    input.style.setProperty("--cdw-color", color.css);
+    box.style.setProperty("--cdw-color", color.css);
+    box.title = color.label;
+    input.setAttribute("aria-valuetext", color.label);
+  }
+
   function renderControls() {
     var host = mergedRoot;
     if (!host) return;
     var activeControls = activeModeIsDynamic() ? currentControls() : staticControlsView();
-    CONTROLS.forEach(function (c) {
+    Object.assign(activeControls, state.surfaces);
+    CONTROLS.concat(SURFACE_CONTROLS).forEach(function (c) {
       var input = host.querySelector('.cs-range[data-key="' + c.key + '"]');
       var box = host.querySelector('.cs-val[data-val="' + c.key + '"]');
       var s = toSlider(c.key, activeControls[c.key]);
       if (input && Number(input.value) !== s) input.value = String(s);
-      if (box) box.textContent = String(s);
+      if (input && box) renderValue(input, box, c.key, s);
     });
   }
 
@@ -598,6 +815,7 @@
     var nextBtn = host.querySelector('.cdw-page-btn[data-dir="1"]');
     var dirInput = host.querySelector(".cdw-dir");
     renderStaticSlots();
+    renderControls();
     if (dirInput && document.activeElement !== dirInput) {
       // 输入框内直接展示当前探测到的 Wallpaper Engine 路径；用户改过目录则显示自定义路径
       var rawDir = (catalog && (catalog.customDir || catalog.directory)) || "";
@@ -643,12 +861,14 @@
         '<span class="cdw-type">' + typeLabel + "</span></span>" +
         '<span class="cdw-title">' + escapeText(it.title) + "</span></button>";
     }
+    // 末页不足一页时补占位格，保证 5 行网格总高度与满页一致，不压扁/缩小界面。
+    for (var pad = slice.length; pad < PAGE_SIZE; pad++) {
+      html += '<div class="cdw-placeholder" aria-hidden="true"></div>';
+    }
     grid.innerHTML = html;
-    pagerInfo.textContent = "第 " + (page + 1) + " / " + pageCount + " 页 · 共 " + items.length + " 个" +
-      (catalog && catalog.excludedCount ? "（跳过 " + catalog.excludedCount + " 个场景类）" : "");
+    pagerInfo.textContent = "第 " + (page + 1) + " / " + pageCount + " 页 · 共 " + items.length + " 个";
     prevBtn.disabled = page <= 0;
     nextBtn.disabled = page >= pageCount - 1;
-    renderControls();
     setStatusNote("");
   }
 
@@ -662,6 +882,7 @@
   function buildSection() {
     var root = document.createElement("div");
     root.id = SECTION_ID;
+    root.setAttribute("data-cdw-ui-rev", UI_REV);
     root.setAttribute("data-cdw-merged-root", "1");
     var meta = skinApi() ? skinApi().controlsMeta() : CONTROLS;
     root.innerHTML =
@@ -670,12 +891,12 @@
           '<div class="cdw-static-slots cs-slots"></div>' +
           '<div class="cdw-divider"></div>' +
           '<div class="cdw-grid cdw-dyn-grid"></div>' +
+          '<div class="cdw-pager"><button type="button" class="cdw-page-btn" data-dir="-1" aria-label="上一页">‹</button>' +
+          '<span class="cdw-page-info"></span>' +
+          '<button type="button" class="cdw-page-btn" data-dir="1" aria-label="下一页">›</button></div>' +
         '</div>' +
         '<div class="cdw-side"><div class="cs-rows cdw-rows"></div></div>' +
       '</div>' +
-      '<div class="cdw-pager"><button type="button" class="cdw-page-btn" data-dir="-1" aria-label="上一页">‹</button>' +
-      '<span class="cdw-page-info"></span>' +
-      '<button type="button" class="cdw-page-btn" data-dir="1" aria-label="下一页">›</button></div>' +
       '<div class="cdw-foot-row">' +
         '<div class="cdw-toolbar">' +
           '<input type="text" class="cdw-dir" aria-label="Wallpaper Engine 目录" spellcheck="false">' +
@@ -686,9 +907,14 @@
         '<div class="cdw-status"></div>' +
       '</div>';
     var controlsHost = root.querySelector(".cdw-rows");
-    meta.forEach(function (c) {
+    meta.concat(SURFACE_CONTROLS).forEach(function (c, index) {
+      if (index === meta.length || c.divider) {
+        var divider = document.createElement("div");
+        divider.className = "cdw-divider";
+        controlsHost.appendChild(divider);
+      }
       var row = document.createElement("div");
-      row.className = "cdw-row";
+      row.className = sliderColor(c.key, 0) ? "cdw-row cdw-color" : "cdw-row";
       row.innerHTML = '<div class="cs-label">' + c.label + '</div><input type="range" class="cs-range cdw-range" min="0" max="100" step="1" data-key="' +
         c.key + '" aria-label="' + c.label + '"><div class="cs-val cdw-val" data-val="' + c.key + '"></div>';
       controlsHost.appendChild(row);
@@ -742,6 +968,13 @@
       var input = ev.target;
       if (!input || !input.classList || !input.classList.contains("cs-range")) return;
       var key = input.getAttribute("data-key");
+      if (Object.hasOwn(state.surfaces, key)) {
+        state.surfaces[key] = round(clamp(input.value, 0, 100));
+        renderValue(input, root.querySelector('.cs-val[data-val="' + key + '"]'), key, state.surfaces[key]);
+        ensureStyle();
+        saveStateNow();
+        return;
+      }
       if (!activeModeIsDynamic()) {
         var nextStatic = fromSlider(key, Number(input.value));
         if (skinApi()) skinApi().setControls(Object.assign(staticControlsView(), { [key]: nextStatic }));
@@ -757,7 +990,7 @@
       }
       var box = root.querySelector('.cs-val[data-val="' + key + '"]');
       if (box) box.textContent = String(toSlider(key, nextVal));
-      saveStateDebounced();
+      saveStateNow();
       applyPlayerStyle();
     });
     return root;
@@ -783,7 +1016,8 @@
       oldPanel.setAttribute("data-cdw-hidden-legacy", "1");
     }
     var cardFoot = card.querySelector(".cs-foot");
-    if (!existing || existing.parentElement !== card) {
+    var uiOutdated = !existing || existing.getAttribute("data-cdw-ui-rev") !== UI_REV;
+    if (uiOutdated || existing.parentElement !== card) {
       if (existing) existing.remove();
       var section = buildSection();
       card.insertBefore(section, card.firstChild);
@@ -812,6 +1046,7 @@
 
   function start() {
     loadState();
+    startStateSync();
     ensureStyle();
     observer = new MutationObserver(function () { scheduleSync(); });
     observer.observe(document.documentElement, { childList: true, subtree: true });
@@ -819,6 +1054,7 @@
     try { lastStaticActiveSlot = readStaticSlot(); } catch (e) { lastStaticActiveSlot = null; }
     document.addEventListener("click", onDocumentClickCapture, true);
     staticPollTimer = setInterval(checkStaticInteraction, 1000);
+    window.addEventListener("resize", onWindowResize);
     watchdogTimer = setInterval(function () {
       if (disposed) return;
       if (Date.now() - lastHostPing > HOST_TIMEOUT_MS) {
@@ -839,16 +1075,18 @@
     refreshMergedSlots: function () { renderStaticSlots(); },
     ping: function () { noteHostPing(); },
     onHostResult: onHostResult,
+    shouldRenderDynamic: shouldRenderDynamic,
+    onMasterSwitchChange: function () { syncPlayer(); },
     getState: function () { return { state: clone(state), mountedType: mountedType, mountedId: mountedId, page: page, catalogCount: catalog && catalog.items ? catalog.items.length : 0 }; },
     shutdown: function () {
       disposed = true;
-      saveStateNow();
       if (observer) { observer.disconnect(); observer = null; }
       document.removeEventListener("click", onDocumentClickCapture, true);
+      window.removeEventListener("resize", onWindowResize);
       if (staticPollTimer) { clearInterval(staticPollTimer); staticPollTimer = null; }
       if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
-      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null; }
+      stopStateSync();
       teardownPlayer();
       document.documentElement.classList.remove(ON_CLASS);
       [SECTION_ID, STYLE_ID].forEach(function (id) {
@@ -859,6 +1097,7 @@
       try { delete window[GLOBAL_KEY]; } catch (e) { window[GLOBAL_KEY] = undefined; }
     },
     dispose: function () { this.shutdown(); },
+    layoutVideoBox: function (input) { return computeVideoLayout(input || {}); },
     toSlider: toSlider,
     fromSlider: fromSlider
   };

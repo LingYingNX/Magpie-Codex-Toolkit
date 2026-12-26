@@ -82,7 +82,7 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 - 插件服务启动时按 `~/.config/magpie/codex-toolbox-hosts.json` 对账：先清掉启动命令与所属脚本路径匹配的孤儿进程，再按开关状态重新拉起；看门狗每 20s 检查一次，宿主异常退出且开关仍开则重拉。
 - 首次对账会 best-effort 注销旧的独立计划任务 `TokenLens Host` / `Codex Skin Host`，避免与子进程双开。两个宿主的代码是**随插件一起发布的副本**，放在 `hosts/skin` 与 `hosts/tokenlens`（不引用同级的独立仓库）：`hosts/skin/skin.js` + `skin-host.ps1`，`hosts/tokenlens/tokenlens.js` + `standalone/tokenlens-host.mjs`（含 adapter、rollout-history）。可用环境变量 `SKIN_DIR` / `TOKENLENS_DIR` 指向别处的副本。
 - 前提与注入相同：用户环境变量 `BUILD_FLAVOR=dev` + `CODEX_ELECTRON_CHROMIUM_SWITCHES`（Codex 在 9229 上开 CDP）。皮肤「检查更新」按钮依赖 `skin-host.ps1` 装的 `Runtime.addBinding`，走子进程方式时保持可用。
-- 两个注入副本的界面口径（2026-12-07）：皮肤只去输入框**外面**的衬底，卡片本体不动——composer 卡片保留客户端原生 fill/blur/22px 圆角（仅去掉 1px 内发光亮边），被清掉的是 `footer-` 容器的 `::before` 渐变与 `::after` 实色块（`--color-surface` #354552）：它们在卡片透明化尝试和原生半透明底下都会从卡片外围与下半截透出一整块灰蓝板。皮肤开启时这两层 `background:none`，壁纸铺到卡片边缘；关闭时随 html 类失效原样恢复（对比截图 `qa/skin-composer-2026-12-06/before.png` / `final-composer.png`，卡片内像素均差 15.8/765，外围均差 102.5/765）。仪表盘的 tok/s 读数紧跟可见权限按钮右缘 6px（`data-placement="composer-access"`），兼容绝对定位层和新版 flex 权限控件布局。
+- 两个注入副本的界面口径（2026-12-07）：皮肤去掉输入框外面的衬底和 1px 内发光亮边，保留卡片原生 22px 圆角，背景透明度与模糊度由合并面板控制，被清掉的是 `footer-` 容器的 `::before` 渐变与 `::after` 实色块（`--color-surface` #354552）：它们在卡片透明化尝试和原生半透明底下都会从卡片外围与下半截透出一整块灰蓝板。皮肤开启时这两层 `background:none`，壁纸铺到卡片边缘；关闭时随 html 类失效原样恢复（对比截图 `qa/skin-composer-2026-12-06/before.png` / `final-composer.png`，卡片内像素均差 15.8/765，外围均差 102.5/765）。仪表盘的 tok/s 读数紧跟可见权限按钮右缘 6px（`data-placement="composer-access"`），兼容绝对定位层和新版 flex 权限控件布局。
 - **分支菜单旁的 git 增减徽标（2026-12-07）**：客户端原生分支菜单只有未提交文件数、没有 +/− 行数（行数统计 `branch-diff-stats` 只接代码审查面板）。插件在面板进程用本地 `git diff --shortstat HEAD` + `status --porcelain` 算工作区增减与未提交数（有上游时另给 ahead/behind），经 takeover 的同一条 CDP 连接每 5s 推给渲染器：分支按钮（`data-composer-navigation-target="branch"`）旁挂徽标，分支菜单打开时再把同一行 +/− 插进菜单内选中分支项下面（`role="menu"` 含「本地分支」文本才命中，1s tick 补挂，菜单重渲染不丢）。非 git 会话两处都不显示。数据链路不走假后端、不新增端口；检测当前仓库优先「可见 composer」的 React fiber 上的 `gitRootForStartingState`/`worktreeEnvironmentWorkspaceRoot`（隐藏预热 composer 的 fiber 会指错会话，必须按 rect 宽度挑可见的那个），回落分支按钮 fiber cwd，再回落 Query 缓存 git metadata。模块 `lib/git-badge.mjs`，渲染在 `lib/unlock.js`（v3 版本接管），`takeover.pushExpression` 复用单连接。关注入即停推送。
 
 ## Codex 斜杠技能（宿主开关）
@@ -100,8 +100,13 @@ node tools/extract-api-shapes.mjs "C:\Program Files\WindowsApps\OpenAI.Codex_<�
 ## 动态壁纸（跟随「皮肤」开关，独立模块与生命周期）
 
 静态与动态壁纸**合并为「设置 → 外观」下的一张「皮肤」卡片**（不新增独立「动态壁纸」标题或区块）：
-- 第一排 **5 个静态槽位**（支持点击导入、切换、删除），下面一条横线分隔，横线下为 **5 列动态壁纸缩略图网格**（每页 20 个，缩略图尺寸与静态槽完全一致，带「视频/网页」角标和分页），底部分页按钮在输入框上方，输入框默认显示探测到的 Wallpaper Engine 路径，可手动改目录，右侧为恢复默认按钮。
-- 右侧只有**一套** 8 项滑杆（色温/饱和度/对比度/缩放/透明度/模糊度/左右移动/上下移动）：选中动态壁纸时修改该动态壁纸的**独立参数**（`controlsById` 按壁纸 ID 存储），选中静态槽位时修改静态壁纸参数（仍存 `codexSkin.v1`），两套参数互不污染。
+- 第一排 **5 个静态槽位**（支持点击导入、切换、删除），下面一条横线分隔，横线下为 **4 列 5 行动态壁纸缩略图网格**（每页 20 个，带「视频/网页」角标和分页），底部分页按钮在输入框上方，输入框默认显示探测到的 Wallpaper Engine 路径，可手动改目录，右侧为恢复默认按钮。
+- 右侧横线上方是 **8 项壁纸滑杆**（色温/饱和度/对比度/缩放/透明度/模糊度/左右移动/上下移动）：选中动态壁纸时修改该动态壁纸的**独立参数**（`controlsById` 按壁纸 ID 存储），选中静态槽位时修改静态壁纸参数（仍存 `codexSkin.v1`），两套参数互不污染。
+- 第一条横线下方分别调节侧边栏和输入框的背景，透明度从 0（不透明）到 100（全透明），模糊度从 0 到 100 对应 0 到 40px。侧边栏默认透明度 30、模糊度 30，输入框默认透明度 15、模糊度 25。
+- 第二条横线下方有左侧高亮颜色、左侧高亮强度、文字颜色、工作区文字可见 4 项。选中会话标题保持白色，左侧没有粗条。文字颜色滑到最左端可恢复白色。
+- 工作区文字可见默认 48，向右加深文字底色，调到 0 关闭底色和磨砂。原有磨砂透明度按 100 减去原值换算。消息底色圆角为 5px，助手回复按正文宽度收边，左右各留 10px、上下各留 6px。
+- 用「在新窗口中打开」打开会话后，可以在原窗口拖动滑块，在新窗口同步预览静态或动态壁纸和文字效果。
+- 两条横线下的设置保存在 `codexSkin.dynamic.v1` 的 `surfaces`，静态和动态壁纸共用，随壁纸显示生效。「恢复默认」只重置当前壁纸，保留这些设置。
 - **互斥切换**：选中动态壁纸时静态壁纸层隐藏但保留静态 `activeSlot` 配置，再次点击当前动态卡片或点击上方任意静态槽位即关闭动态并恢复静态壁纸。
 
 **边界与兼容设计（不破坏静态壁纸）**：

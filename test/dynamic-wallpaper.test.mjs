@@ -22,7 +22,7 @@ import {
   resolveVirtualRequest
 } from "../hosts/dynamic-wallpaper/media-range.mjs";
 import { buildWallpaperWebBundle, rewriteCssUrls } from "../hosts/dynamic-wallpaper/web-bundle.mjs";
-import { createDynamicWallpaperHost } from "../hosts/dynamic-wallpaper/dynamic-wallpaper-host.mjs";
+import { createDynamicWallpaperHost, findMainPageTargets } from "../hosts/dynamic-wallpaper/dynamic-wallpaper-host.mjs";
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dyn-wallpaper-test-"));
@@ -248,6 +248,35 @@ test("host list RPC routes back results through onHostResult expression", async 
   assert.match(expressions[0], /workshop:88/);
 });
 
+test("dynamic wallpaper host discovers every app page for multi-window injection", async () => {
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    async json() {
+      return [
+        { id: "first", type: "page", url: "app://-/index.html", webSocketDebuggerUrl: "ws:first" },
+        { id: "second", type: "page", url: "app://-/index.html#window-2", webSocketDebuggerUrl: "ws:second" },
+        { id: "worker", type: "worker", url: "app://-/worker.js", webSocketDebuggerUrl: "ws:worker" },
+        { id: "web", type: "page", url: "https://chatgpt.com", webSocketDebuggerUrl: "ws:web" },
+        { id: "missing", type: "page", url: "app://-/index.html" }
+      ];
+    }
+  });
+  try {
+    assert.deepEqual((await findMainPageTargets(9229)).map((target) => target.id), ["first", "second"]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("dynamic wallpaper host injects the shared skin before the dynamic payload", () => {
+  const src = fs.readFileSync(path.resolve("hosts/dynamic-wallpaper/dynamic-wallpaper-host.mjs"), "utf8");
+  assert.match(src, /const SKIN_PAYLOAD_PATH = path\.resolve\(HERE, "\.\.", "skin", "skin\.js"\)/);
+  const activateStart = src.indexOf("const activateOnPage = async () => {");
+  const activateBlock = src.slice(activateStart, src.indexOf("};", activateStart));
+  assert.ok(activateBlock.indexOf("skinSource()") < activateBlock.indexOf("source()"));
+  assert.match(activateBlock, /Page\.addScriptToEvaluateOnNewDocument.*skinSource\(\)/);
+});
+
 test("renderer dynamic-wallpaper.js slider mapping matches DNF controls and exposes dispose", () => {
   const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
   const sandbox = {
@@ -294,9 +323,9 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
       removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; },
       remove() { if (this.parentElement) this.parentElement.removeChild(this); },
       insertAdjacentElement() {},
-      addEventListener() {},
+      addEventListener(type, handler) { this[type] = handler; },
       removeEventListener() {},
-      querySelector() { return makeEl("input"); },
+      querySelector(selector) { return this[selector] ??= makeEl("input"); },
       querySelectorAll() { return []; },
       closest() { return null; },
       getBoundingClientRect() { return { width: 100, height: 100, x: 0, y: 0 }; }
@@ -307,17 +336,27 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
   const body = makeEl("body");
   body.className = "flex";
   const store = { "codexSkin.v1": JSON.stringify({ activeSlot: 0 }) };
+  const intervals = [];
+  let onStorage;
+  const broadcasts = [];
+  const skin = makeEl();
+  const card = skin.querySelector(".cs-card");
+  card.insertBefore = card.appendChild;
+  store["codexSkin.dynamic.v1"] = JSON.stringify({
+    surfaces: { sidebarTransparency: 115, composerBlur: "bad", glassTransparency: 33, glassBlur: 100, textShadow: 40 },
+    controlsById: { "workshop:1": { opacity: 65 } }
+  });
   const sandbox = {
     console,
-    setTimeout,
+    setTimeout(fn) { fn(); },
     clearTimeout,
-    setInterval() { return 1; },
+    setInterval(fn) { intervals.push(fn); return intervals.length; },
     clearInterval() {},
     MutationObserver: class { observe() {} disconnect() {} },
     getComputedStyle() { return { rowGap: "16px", display: "block", opacity: "1" }; },
     Event: class { constructor(type) { this.type = type; } },
     Blob: class {},
-    window: { innerWidth: 1400, innerHeight: 900, addEventListener() {}, removeEventListener() {} },
+    window: { innerWidth: 1400, innerHeight: 900, addEventListener(type, fn) { if (type === "storage") onStorage = fn; }, removeEventListener() {} },
     document: {
       body,
       head: docEl,
@@ -327,7 +366,8 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
       createElement: (tag) => makeEl(tag),
       getElementById(id) {
         if (id === "appearance-theme") return makeEl("div");
-        return null;
+        if (id === "codex-skin-section") return skin;
+        return docEl.children.find(c => c.id === id) ?? null;
       },
       querySelector() { return null; },
       querySelectorAll() { return []; },
@@ -339,13 +379,83 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
       setItem(k, v) { store[k] = String(v); },
       removeItem(k) { delete store[k]; }
     },
+    BroadcastChannel: class {
+      addEventListener() {}
+      postMessage(message) { broadcasts.push(structuredClone(message.state)); }
+      close() {}
+    },
     URL: { createObjectURL() { return "blob:x"; }, revokeObjectURL() {} }
   };
-  new Function("window", "document", "localStorage", "URL", "MutationObserver", "getComputedStyle", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "Blob", "console", "Event",
+  new Function("window", "document", "localStorage", "URL", "MutationObserver", "getComputedStyle", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "Blob", "console", "Event", "BroadcastChannel",
     src)(sandbox.window, sandbox.document, sandbox.localStorage, sandbox.URL, sandbox.MutationObserver, sandbox.getComputedStyle,
-    sandbox.setTimeout, sandbox.clearTimeout, sandbox.setInterval, sandbox.clearInterval, sandbox.Blob, console, sandbox.Event);
+    sandbox.setTimeout, sandbox.clearTimeout, sandbox.setInterval, sandbox.clearInterval, sandbox.Blob, console, sandbox.Event, sandbox.BroadcastChannel);
   const rt = sandbox.window.__codexDynWallpaperRuntime;
   assert.ok(rt);
+  const section = card.children[0];
+  const rows = section.querySelector(".cdw-rows").children;
+  assert.equal(rows.length, 18);
+  assert.deepEqual(rows.slice(14).map(row => row.innerHTML.match(/aria-label="([^"]+)"/)[1]),
+    ["左侧高亮颜色", "左侧高亮强度", "文字颜色", "工作区文字可见"]);
+  assert.equal(rt.getState().state.surfaces.textVisibility, 67);
+  assert.equal(rows[8].className, "cdw-divider");
+  assert.equal(rows[13].className, "cdw-divider");
+  assert.equal(rows.filter(row => row.className.includes("cdw-color")).length, 2);
+  assert.equal(section.querySelector('.cs-range[data-key="textHue"]').getAttribute("aria-valuetext"), "白色");
+  assert.equal(section.querySelector('.cs-val[data-val="highlightHue"]').title, "色相 212°");
+  assert.equal(section.querySelector('.cs-range[data-key="sidebarTransparency"]').value, "100");
+  assert.equal(section.querySelector('.cs-range[data-key="composerBlur"]').value, "25");
+  const external = JSON.parse(store["codexSkin.dynamic.v1"]);
+  external.surfaces.textVisibility = 37;
+  store["codexSkin.dynamic.v1"] = JSON.stringify(external);
+  intervals[0]();
+  assert.equal(rt.getState().state.surfaces.textVisibility, 37);
+  const surfaces = {
+    sidebarTransparency: 10, sidebarBlur: 0, composerTransparency: 80, composerBlur: 50,
+    highlightHue: 50, highlightStrength: 100, textHue: 34, textVisibility: 35
+  };
+  for (const [key, value] of Object.entries(surfaces)) {
+    const target = section.querySelector(`.cs-range[data-key="${key}"]`);
+    target.classList.contains = name => name === "cs-range";
+    target.setAttribute("data-key", key);
+    target.value = String(value);
+    section.input({ target, stopPropagation() {} });
+    assert.equal(broadcasts.at(-1).surfaces[key], value);
+    const box = section.querySelector(`.cs-val[data-val="${key}"]`);
+    if (key.endsWith("Hue")) {
+      assert.equal(box.title, key === "textHue" ? "色相 120°" : "色相 180°");
+      assert.equal(target.getAttribute("aria-valuetext"), box.title);
+    } else {
+      assert.equal(box.textContent, String(value));
+    }
+  }
+  const css = sandbox.document.getElementById("codex-dyn-wallpaper-style").textContent;
+  assert.match(css, /aside\.app-shell-left-panel.*90%.*backdrop-filter: none/);
+  assert.match(css, /ComposerLayoutRoot.*20%.*backdrop-filter: blur\(20px\)/);
+  assert.match(css, /clip-path: none !important; overflow: clip/);
+  assert.match(css, /sidebar-thread-selected="true".*hsl\(180 90% 60%\).*100%/);
+  assert.match(css, /sidebar-thread-selected="true".*app-action-sidebar-thread-title.*color: #fff !important/);
+  assert.doesNotMatch(css, /contrast-color|inset 3px 0|text-shadow/);
+  assert.match(css, /assistant-message.*color: hsl\(120 95% 80%\)/);
+  assert.match(css, /assistant-message.*width: fit-content; max-width: 100%/);
+  assert.match(css, /assistant-message.*::before.*35%.*blur\(7\.2px\)/);
+  assert.match(css, /user-message-bubble.*35%.*blur\(7\.2px\)/);
+  assert.match(css, /user-message-bubble.*data-markdown-text-tone="user-message".*color: inherit !important/);
+  assert.match(css, /assistant-message.*border-radius: 5px/);
+  assert.match(css, /user-message-bubble.*border-radius: 5px/);
+  assert.match(src, /new BroadcastChannel\("codexSkin\.dynamic\.v1"\)/);
+  assert.match(src, /window\.addEventListener\("storage", onStorage\)/);
+  const saved = JSON.parse(store["codexSkin.dynamic.v1"]);
+  assert.deepEqual(saved.surfaces, surfaces);
+  assert.equal(saved.controlsById["workshop:1"].opacity, 65);
+  assert.equal(store["codexSkin.v1"], JSON.stringify({ activeSlot: 0 }));
+  let controls = {};
+  sandbox.window.__codexSkinRuntime = { merged: {
+    reloadState() { controls = JSON.parse(store["codexSkin.v1"]).controls; },
+    getState: () => ({ controls }), slotsCount: () => 5, getThumbUrl: () => ""
+  } };
+  store["codexSkin.v1"] = JSON.stringify({ controls: { opacity: 73 } });
+  onStorage({ key: "codexSkin.v1", newValue: store["codexSkin.v1"] });
+  assert.equal(section.querySelector('.cs-range[data-key="opacity"]').value, "73");
   rt.dispose();
 });
 
@@ -362,4 +472,53 @@ test("per-wallpaper controls isolation and static slot click switching (logic co
   assert.doesNotMatch(src, /SWITCH_ID/);
   assert.doesNotMatch(src, /已开启/);
   assert.doesNotMatch(src, /动态壁纸已启用（再点一次当前卡片可取消）/);
+});
+
+test("video layout box is immune to blur and overrides host CSS max-width/height-auto rules", () => {
+  // Public seam: window.__codexDynWallpaperRuntime.layoutVideoBox(input)
+  // Independent expected values: viewport 1440x900, 16:9 video -> base cover 1600x900 centered at left=-80, top=0.
+  const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
+  const sandbox = {
+    window: {},
+    document: { body: null, documentElement: { classList: { add() {}, remove() {} } }, addEventListener() {}, getElementById() { return null; } },
+    localStorage: { getItem() { return null; }, setItem() {} },
+    URL: { createObjectURL() { return "blob:x"; }, revokeObjectURL() {} }
+  };
+  new Function("window", "document", "localStorage", "URL", src)(sandbox.window, sandbox.document, sandbox.localStorage, sandbox.URL);
+  const rt = sandbox.window.__codexDynWallpaperRuntime;
+  assert.equal(typeof rt.layoutVideoBox, "function");
+  const input = { vw: 1440, vh: 900, videoWidth: 1920, videoHeight: 1080, scale: 1, positionX: 50, positionY: 50 };
+  const box = rt.layoutVideoBox(input);
+  assert.deepEqual(JSON.parse(JSON.stringify(box)), {
+    left: -80, top: 0, width: 1600, height: 900,
+    objectFit: "fill", maxWidth: "none", maxHeight: "none", minWidth: "0px", minHeight: "0px"
+  });
+});
+
+test("dynamic gallery pads incomplete pages to 5 rows and places pager directly under gallery column", () => {
+  const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
+  assert.match(src, /for \(var pad = slice\.length; pad < PAGE_SIZE; pad\+\+\)/);
+  assert.match(src, /grid-template-rows: repeat\(5, auto\)/);
+  // Pager 在 .cdw-left 内紧跟 .cdw-grid，而不是放在 .cdw-layout 外
+  const leftStart = src.indexOf("'<div class=\"cdw-left\">'");
+  const leftEnd = src.indexOf("'<div class=\"cdw-side\">'", leftStart);
+  const leftBlock = src.slice(leftStart, leftEnd);
+  assert.ok(leftBlock.includes("cdw-grid cdw-dyn-grid"));
+  assert.ok(leftBlock.includes("cdw-pager"));
+  assert.ok(leftBlock.indexOf("cdw-grid cdw-dyn-grid") < leftBlock.indexOf("cdw-pager"));
+});
+
+test("master skin switch off stops dynamic wallpaper even when a dynamic item is selected", () => {
+  const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
+  const sandbox = {
+    window: {},
+    document: { body: null, documentElement: { classList: { add() {}, remove() {} } }, addEventListener() {}, getElementById() { return null; } },
+    localStorage: { getItem() { return null; }, setItem() {} },
+    URL: { createObjectURL() { return "blob:x"; }, revokeObjectURL() {} }
+  };
+  new Function("window", "document", "localStorage", "URL", src)(sandbox.window, sandbox.document, sandbox.localStorage, sandbox.URL);
+  const shouldRender = sandbox.window.__codexDynWallpaperRuntime.shouldRenderDynamic;
+  assert.equal(typeof shouldRender, "function");
+  assert.equal(shouldRender({ enabled: true, activeId: "workshop:1", masterEnabled: false, hostConnected: true }), false);
+  assert.equal(shouldRender({ enabled: true, activeId: "workshop:1", masterEnabled: true, hostConnected: true }), true);
 });
