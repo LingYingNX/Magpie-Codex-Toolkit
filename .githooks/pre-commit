@@ -1,0 +1,5 @@
+#!/bin/sh
+# Guardrail: block commits that fail syntax check or tests.
+# Enable once per clone: git config core.hooksPath .githooks
+npm run check || exit 1
+npm test || exit 1

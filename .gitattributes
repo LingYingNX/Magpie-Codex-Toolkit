@@ -1,0 +1,2 @@
+# Git hooks run under /bin/sh; CRLF would break the shebang.
+.githooks/* text eol=lf
