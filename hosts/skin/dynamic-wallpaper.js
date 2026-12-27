@@ -5,7 +5,7 @@
    - 脚本执行统一交给宿主走 CDP Runtime.evaluate，本文件不使用 eval / new Function。 */
 (function () {
   "use strict";
-  var VERSION = "2.1.17";
+  var VERSION = "2.1.18";
   var UI_REV = "2026-12-26-message-glass";
   var GLOBAL_KEY = "__codexDynWallpaperRuntime";
   var LS_KEY = "codexSkin.dynamic.v1";
@@ -611,7 +611,8 @@
     hostCall("list", { refresh: !!refresh }).then(function (data) {
       catalogLoading = false;
       catalog = data;
-      page = 0;
+      var index = activeModeIsDynamic() ? data.items.findIndex(function (item) { return item.id === state.activeId; }) : -1;
+      page = index < 0 ? 0 : Math.floor(index / PAGE_SIZE);
       renderBody();
       syncPlayer();
     }).catch(function (err) {

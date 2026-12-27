@@ -304,7 +304,7 @@ test("renderer dynamic-wallpaper.js slider mapping matches DNF controls and expo
   assert.equal(rt.fromSlider("blur", 100), 40);
 });
 
-test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal DOM and isolates per-wallpaper controls", () => {
+test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal DOM and isolates per-wallpaper controls", async () => {
   const src = fs.readFileSync(path.resolve("hosts/skin/dynamic-wallpaper.js"), "utf8");
   // 构造一个轻量 DOM stub，走真实 start() -> renderBody() -> renderControls()，能立即暴露漏定义函数。
   function makeEl(tag = "div") {
@@ -456,6 +456,16 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
   store["codexSkin.v1"] = JSON.stringify({ controls: { opacity: 73 } });
   onStorage({ key: "codexSkin.v1", newValue: store["codexSkin.v1"] });
   assert.equal(section.querySelector('.cs-range[data-key="opacity"]').value, "73");
+  store["codexSkin.v1"] = JSON.stringify({ enabled: false });
+  onStorage({ key: "codexSkin.dynamic.v1", newValue: JSON.stringify({ enabled: true, activeId: "workshop:20" }) });
+  rt.ping();
+  const request = JSON.parse(sandbox.window.__codexDynWallpaperInbox.pop());
+  assert.equal(request.action, "list");
+  const items = Array.from({ length: 21 }, (_, i) => ({ id: "workshop:" + i, type: "video" }));
+  rt.onHostResult(request.id, true, { items });
+  await Promise.resolve();
+  assert.equal(rt.getState().page, 1);
+  assert.match(section.querySelector(".cdw-grid").innerHTML, /cdw-card cs-active" data-id="workshop:20" data-active="true" aria-pressed="true"/);
   rt.dispose();
 });
 
