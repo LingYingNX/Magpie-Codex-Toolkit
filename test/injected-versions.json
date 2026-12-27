@@ -1,0 +1,22 @@
+{
+  "lib/unlock.js": {
+    "version": "3",
+    "hash": "7efd9658d3688c899649ab31a55239e7e340a3bbafec6386a71071d799ad2035"
+  },
+  "lib/slash-skills.js": {
+    "version": "1.0.1",
+    "hash": "82bd42b58b3a7bed3036abf3419b8fadd6d9bf701a2954119bdf045b5475ec45"
+  },
+  "hosts/skin/skin.js": {
+    "version": "0.2.9",
+    "hash": "21040b023420bde837f8b6ce8f9e000a9ee48c24e4caadb8d1c8ef051c25bcba"
+  },
+  "hosts/skin/dynamic-wallpaper.js": {
+    "version": "2.1.17",
+    "hash": "ada6f4c3e4603bebfd574731c1d68ab68b69cc1437fc3236db944786824fa468"
+  },
+  "hosts/tokenlens/tokenlens.js": {
+    "version": "54",
+    "hash": "7a807d0a63a60d53d7818f72d89e3172b6744b0ae6ba64c5dba65916586ce71e"
+  }
+}
