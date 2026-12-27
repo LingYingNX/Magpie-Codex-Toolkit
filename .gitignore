@@ -28,6 +28,9 @@ hosts/tokenlens/standalone/tokenlens-host.log
 qa/**/evidence/
 qa/**/asar/
 
+# 单次验收截图（本机截图，含本机路径/会话内容，仅本地留存不入库）
+qa/dynamic-wallpaper-2026-12-25/
+
 # qa 下的一次性抓取日志和探针（含本机绝对路径与会话 id）
 qa/**/logs/
 qa/*.log
