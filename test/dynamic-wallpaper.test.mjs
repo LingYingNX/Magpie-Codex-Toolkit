@@ -248,6 +248,25 @@ test("host list RPC routes back results through onHostResult expression", async 
   assert.match(expressions[0], /workshop:88/);
 });
 
+test("startup restores local video routing before the new page receives its wallpaper list", async (t) => {
+  const root = tempDir(t);
+  const workshop = path.join(root, "431960");
+  writeProject(workshop, "88", { type: "video", file: "wall.mp4" }, { "wall.mp4": "video" });
+  const catalog = createWallpaperCatalog({ configDir: root, env: { STEAM_PATH: workshop } });
+  const host = createDynamicWallpaperHost({ catalog, configDir: root });
+  let localVideoReady = false;
+  let readyAtPlayback;
+  const cdp = { async send(method, params, session) {
+    if (session !== "new-page") return;
+    if (method === "Fetch.enable") {
+      localVideoReady = params.patterns.some(p => p.urlPattern === "https://we-wallpaper.local/*" && p.requestStage === "Request");
+    }
+    if (method === "Runtime.evaluate" && params.expression.includes("workshop:88")) readyAtPlayback = localVideoReady;
+  } };
+  await host.handleRpc(cdp, JSON.stringify({ id: "startup", action: "list", args: { refresh: false } }), "new-page");
+  assert.equal(readyAtPlayback, true);
+});
+
 test("dynamic wallpaper host discovers every app page for multi-window injection", async () => {
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async () => ({
@@ -337,6 +356,7 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
   body.className = "flex";
   const store = { "codexSkin.v1": JSON.stringify({ activeSlot: 0 }) };
   const intervals = [];
+  const timers = [];
   let onStorage;
   const broadcasts = [];
   const skin = makeEl();
@@ -348,7 +368,7 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
   });
   const sandbox = {
     console,
-    setTimeout(fn) { fn(); },
+    setTimeout(fn, ms) { if (ms >= 1000) timers.push({ fn, ms }); else fn(); },
     clearTimeout,
     setInterval(fn) { intervals.push(fn); return intervals.length; },
     clearInterval() {},
@@ -456,7 +476,12 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
   store["codexSkin.v1"] = JSON.stringify({ controls: { opacity: 73 } });
   onStorage({ key: "codexSkin.v1", newValue: store["codexSkin.v1"] });
   assert.equal(section.querySelector('.cs-range[data-key="opacity"]').value, "73");
-  store["codexSkin.v1"] = JSON.stringify({ enabled: false });
+  const video = Object.assign(new EventTarget(), {
+    style: {}, isConnected: true, setAttribute() {}, remove() { this.isConnected = false; },
+    play: async () => { plays++; }, pause() {}, load() { loads++; }, removeAttribute() {}
+  });
+  let plays = 0, loads = 0;
+  sandbox.document.createElement = tag => tag === "video" ? video : makeEl(tag);
   onStorage({ key: "codexSkin.dynamic.v1", newValue: JSON.stringify({ enabled: true, activeId: "workshop:20" }) });
   rt.ping();
   const request = JSON.parse(sandbox.window.__codexDynWallpaperInbox.pop());
@@ -466,6 +491,23 @@ test("renderer dynamic-wallpaper.js executes without ReferenceError in a minimal
   await Promise.resolve();
   assert.equal(rt.getState().page, 1);
   assert.match(section.querySelector(".cdw-grid").innerHTML, /cdw-card cs-active" data-id="workshop:20" data-active="true" aria-pressed="true"/);
+  assert.equal(plays, 1);
+  video.dispatchEvent(new Event("error"));
+  for (const delay of [1000, 2000, 4000, 8000]) {
+    assert.equal(sandbox.window.__codexDynWallpaperInbox.length, 0, "wait for startup instead of retrying immediately");
+    const timer = timers.shift();
+    assert.equal(timer.ms, delay);
+    timer.fn();
+    const retry = JSON.parse(sandbox.window.__codexDynWallpaperInbox.pop());
+    assert.equal(retry.action, "list");
+    rt.onHostResult(retry.id, true, { items });
+    await Promise.resolve();
+    video.dispatchEvent(new Event("error"));
+  }
+  assert.equal(loads, 4);
+  assert.equal(plays, 5);
+  assert.equal(timers.length, 0);
+  assert.equal(sandbox.window.__codexDynWallpaperInbox.length, 0);
   rt.dispose();
 });
 

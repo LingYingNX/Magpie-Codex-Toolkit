@@ -185,7 +185,10 @@ export function createDynamicWallpaperHost(options = {}) {
     };
     try {
       if (req.action === "list") {
-        await reply(true, await catalog.list({ refresh: Boolean(req.args && req.args.refresh) }));
+        const list = await catalog.list({ refresh: Boolean(req.args && req.args.refresh) });
+        // 启动时页面可能在首次附着后重建，返回目录前为当前文档重新启用本地媒体拦截。
+        await cdp.send("Fetch.enable", { patterns: [{ urlPattern: VIRTUAL_FETCH_PATTERN, requestStage: "Request" }] }, pageSessionId);
+        await reply(true, list);
         return;
       }
       if (req.action === "setDir") {

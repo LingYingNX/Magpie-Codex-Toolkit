@@ -12,8 +12,8 @@
     "hash": "21040b023420bde837f8b6ce8f9e000a9ee48c24e4caadb8d1c8ef051c25bcba"
   },
   "hosts/skin/dynamic-wallpaper.js": {
-    "version": "2.1.18",
-    "hash": "8553b0a164b3af8cc90d2363eb948fda274d44204a4818f00a9a4d2929137ee6"
+    "version": "2.1.20",
+    "hash": "70750477785cb44f12c65ccc5d620367815f78c0d0ac2b9ee7da7ca1110a37ac"
   },
   "hosts/tokenlens/tokenlens.js": {
     "version": "54",

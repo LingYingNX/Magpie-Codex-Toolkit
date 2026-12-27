@@ -5,7 +5,7 @@
    - 脚本执行统一交给宿主走 CDP Runtime.evaluate，本文件不使用 eval / new Function。 */
 (function () {
   "use strict";
-  var VERSION = "2.1.18";
+  var VERSION = "2.1.20";
   var UI_REV = "2026-12-26-message-glass";
   var GLOBAL_KEY = "__codexDynWallpaperRuntime";
   var LS_KEY = "codexSkin.dynamic.v1";
@@ -517,6 +517,28 @@
       video.autoplay = true;
       video.setAttribute("playsinline", "");
       video.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;object-fit:cover;pointer-events:none;background:transparent;";
+      var retryDelays = [1000, 2000, 4000, 8000];
+      var retryTimer = null;
+      function onVideoError() {
+        if (retryTimer !== null || !video.isConnected || disposed) return;
+        if (!retryDelays.length) {
+          setStatusNote("视频壁纸加载失败，请检查文件是否可播放。", true);
+          return;
+        }
+        // 宿主返回目录前会恢复当前页面的媒体拦截，错开启动时连续失败的请求。
+        retryTimer = setTimeout(function () {
+          hostCall("list", { refresh: false }).then(function () {
+            retryTimer = null;
+            if (!video.isConnected || disposed) return;
+            video.load();
+            if (document.visibilityState !== "hidden") video.play().catch(function () { });
+          }, function () {
+            retryTimer = null;
+            onVideoError();
+          });
+        }, retryDelays.shift());
+      }
+      video.addEventListener("error", onVideoError);
       video.src = "https://we-wallpaper.local/play/" + encodeURIComponent(item.id);
       inner.appendChild(video);
       mountedType = "video";
@@ -531,6 +553,8 @@
       video.play().catch(function () { });
       playerCleanup = function () {
         document.removeEventListener("visibilitychange", onVisibility);
+        clearTimeout(retryTimer);
+        video.removeEventListener("error", onVideoError);
         video.removeEventListener("loadedmetadata", onMeta);
         try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) { }
         video.remove();
