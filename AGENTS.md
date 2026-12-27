@@ -1,6 +1,6 @@
 <!-- FOR AI AGENTS - Human readability is a side effect, not a goal -->
 <!-- Managed by agent: keep sections and order; edit content, not structure -->
-<!-- Last updated: 2026-12-26 | Last verified: 2026-12-26 | Git: main 101e5ad -->
+<!-- Last updated: 2026-12-27 | Last verified: 2026-12-27 | Git: main -->
 <!-- Freshness is tracked by Last verified + npm run check / npm test -->
 > 诊断 Codex 斜杠菜单技能重复或来源时，运行 `node tools/inspect-codex-skills.mjs [技能名]`（只读连 CDP 9229，列出全部路径来源与 __codex* 注入脚本，退出码非 0 表示有同名启用技能重复）；它会触发 skills 查询重新拉取，若本地技能缓存未刷新，需在窗口里对 `l.b(conn, hostId, cwds, {forceReload:true})` 强制刷新。
 
@@ -15,9 +15,9 @@
 <!-- AGENTS-GENERATED:START commands -->
 | Task | Command | ~Time |
 |------|---------|-------|
-| Syntax check | `npm run check` | ~1s |
+| Syntax check | `npm run check` | ~3s |
 | Test (single) | `node --test test/config.test.mjs` | ~1s |
-| Test (all) | `npm test` | ~3s (187 tests) |
+| Test (all) | `npm test` | ~3-4s |
 | Dashboard regression | `node --test test/tokenlens-speed-regression.test.mjs` | <1s |
 | Plugin page | `Invoke-WebRequest http://127.0.0.1:4399/` (PowerShell) | ~1s |
 | Rebuild API shapes | `node tools/extract-api-shapes.mjs "<…>\app\resources\webview.asar" compat/api-shapes.json` | ~30s |
@@ -71,7 +71,7 @@ compat/               recordings.json, api-shapes.json, run-hidden.vbs
 page/                magpie page shell; boot.js redirects to the loopback service
 ui/                  Uiverse switch (inline CSS) + no-CSS SVG fallback, no JavaScript
 test/                node:test fixtures for config, compat, takeover, hosts, HTTP guards
-tools/               extract-api-shapes.mjs — rebuilds compat/api-shapes.json from the installed Codex client
+tools/               check-syntax.mjs (npm run check 的 glob 语法检查), stamp-injected-versions.mjs (注入渲染器内容哈希基线), inspect-codex-skills.mjs (斜杠技能来源诊断), extract-api-shapes.mjs (重建 compat/api-shapes.json)
 qa/                  manual acceptance reports and screenshots
 GLOSSARY.md          lifecycle and compatibility terminology
 README.md            method, scope, known limits
